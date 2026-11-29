@@ -2,7 +2,8 @@
 import { Harness } from "./harness";
 import { configFromPreset, loadPresets} from "./presets";
 import { addSelect } from "./panel";
-import { LookMode } from "@/renderer/gaussian/extParametersBuffer";
+import { LightingMode, LookMode } from "@/renderer/gaussian/extParametersBuffer";
+import { PassClock } from "./passClock";
 import { GaussianVolumePass } from "@/renderer/gaussian/gaussianVolumePass"; //@/ is client dir
 import { FullscreenComposite } from "@/renderer/core/fullscreenComposite";
 import { GpuTimer } from "@/renderer/gaussian/gpuTimer";
@@ -64,6 +65,8 @@ async function main()
     let look: "fast" | "reference" = "reference";
     // field the pass reads: the gaussians, the original voxel data of the preset, or the voxelisation of its gaussians
     let field: "gaussian" | "data" | "fit" = "gaussian";
+    // variant: marched with the light computed per sample (GM) or read from a cache per gaussian (GC)
+    let variant: "GM" | "GC" = "GM";
 
     // connect the canvas to the device, in the pixel format the screen prefers
     const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
@@ -92,8 +95,8 @@ async function main()
     if (field === "data") await h.loadVoxelVolume(preset.dataVolume!.urls, preset.dataVolume!.dims);
     if (field === "fit") await h.loadVoxelVolume(preset.channels.map((c) => `/data/scenes/${preset.voxels}_${c}.raw`), preset.dims);
 
-    // camera, render parameters, look and transfer functions into their buffers
-    h.applyCommon(configFromPreset(preset, look, SIZE));
+    // camera, render parameters, look, lighting (per sample or cached) and transfer functions into their buffers
+    h.applyCommon({ ...configFromPreset(preset, look, SIZE), lighting: variant === "GC" ? "cached" : "per-sample" });
     // mouse control of the cocryovis client: right-button drag rotates around the view center, wheel zooms
     // it starts from the camera applyCommon just set (whole) and moves h.camera, which the pass reads every frame
     // (the 3 is a start radius that the controller replaces with the real camera distance)
@@ -124,6 +127,8 @@ async function main()
 
   // gpu stopwatch for the marched pass, only if the device has timestamp-query
   const timer = h.canTime ? new GpuTimer(h.device) : undefined;
+  // gpu stopwatch for the light cache (GC); it writes its own median line in the terminal
+  const lightClock = h.canTime ? new PassClock(h.device, "light cache", MEDIAN_FRAMES, () => `${preset.scene}, ${field}, ${variant}, ${look}`) : undefined;
   const samples: number[] = []; // last MEDIAN_FRAMES pass times in ms
   let timedFrames = 0; // all timed frames so far, the first one included
   let frames = 0; // all drawn frames
@@ -147,7 +152,7 @@ async function main()
     if (samples.length > MEDIAN_FRAMES) samples.shift(); // keep only the newest ones
     // every MEDIAN_FRAMES timed frames, one line in the terminal to copy the number
     if (timedFrames % MEDIAN_FRAMES === 1) {
-      console.log(`viewer: ${preset.scene}, ${field}, ${look}, marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length} frames)`);
+      console.log(`viewer: ${preset.scene}, ${field}, ${variant}, ${look}, marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length} frames)`);
     }
   }
 
@@ -157,6 +162,13 @@ async function main()
     // new random numbers for this frame (ray jitter, occlusion and shadow samples)
     seed++;
     h.extParameters.set({ frameSeed: seed });
+
+    // GC: refill the light cache (occlusion and shadow per gaussian) at the first frame of every new average,
+    // i.e. when the camera moved or the look or the scene changed; while the camera rests it stays as it is (guide, A1 table)
+    const refill = variant === "GC" && accum.count === 0;
+    const lightTimed = refill && lightClock !== undefined && lightClock.ready;
+    if (refill) pass.updateLightCache(encoder, lightTimed ? lightClock.timer : undefined);
+    if (lightTimed) lightClock.timer.resolve(encoder);
 
     // time this frame only if the stopwatch is free (its read buffer is not busy)
     const timed = timer !== undefined && timer.ready;
@@ -186,12 +198,14 @@ async function main()
 
     // the gpu time arrives later, when the gpu has finished this frame
     if (timed) timer.read().then(record).catch(() => {});
+    if (lightTimed) lightClock.read();
 
     frames++;
     const time = samples.length
       ? `marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length})`
       : timer ? "measuring…" : "no gpu timer (timestamp-query missing)";
-    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}`;
+    const light = variant === "GC" && lightClock ? `, ${lightClock.text}` : "";
+    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}`;
   }
   
   // runs at every screen refresh; draws if the camera moved or the average is not complete, and the gpu is free
@@ -211,31 +225,49 @@ async function main()
     if (!hasField(field)) field = "gaussian"; // the new scene lacks this voxel volume
     fieldMenu.value = field;
     updateFieldMenu();
+    updateVariantMenu();
     reload();
+  });
+  // variant: changes only a uniform (the cache exists for every gaussian scene), no reload
+  const variantMenu = addSelect(panel, "variant", [{ value: "GM", label: "GM: marched" }, { value: "GC", label: "GC: cached light" }], variant, (value) => {
+    variant = value as "GM" | "GC";
+    h.extParameters.set({ lightingMode: variant === "GC" ? LightingMode.Cached : LightingMode.PerSample });
+    samples.length = 0; // the marched pass costs differently
+    timedFrames = 0;
+    lightClock?.reset();
+    updateFieldMenu(); // voxel fields only with GM
+    dirty = true; // new image: new average (and GC fills its cache)
   });
   addSelect(panel, "look", [{ value: "reference", label: "reference" }, { value: "fast", label: "fast (cocryovis)" }], look, (value) => {
     look = value as "fast" | "reference";
     h.extParameters.set({ lookMode: look === "reference" ? LookMode.Reference : LookMode.Fast });
     samples.length = 0; // another look costs differently
     timedFrames = 0;
+    lightClock?.reset();
     dirty = true; // new image: start a new average
   });
-
   // field: gaussians always; voxels only where this scene has them (greyed out otherwise)
   const hasField = (f: string) => f === "gaussian" || (f === "data" && !!preset.dataVolume) || (f === "fit" && !!preset.voxels);
   const fieldMenu = addSelect(panel, "field", [{ value: "gaussian", label: "gaussians" }, { value: "data", label: "voxels: data" }, { value: "fit", label: "voxels: of the gaussians" }], field, (value) => {
     field = value as "gaussian" | "data" | "fit";
+    updateVariantMenu(); // GC only on gaussians
     reload();
   });
   const updateFieldMenu = () => {
-    for (const option of fieldMenu.options) option.disabled = !hasField(option.value);
+    for (const option of fieldMenu.options) option.disabled = !hasField(option.value) || (variant !== "GM" && option.value !== "gaussian");
   };
   updateFieldMenu();
+  // GC reads a cache that lives on the gaussians: greyed out on voxel fields
+  const updateVariantMenu = () => {
+    for (const option of variantMenu.options) option.disabled = option.value !== "GM" && field !== "gaussian";
+  };
+  updateVariantMenu();
 
   // loads the scene again with the current choices (camera back to the preset's); the menus are off meanwhile
   function reload() {
     samples.length = 0; // times of the old setting do not count
     timedFrames = 0;
+    lightClock?.reset();
     sceneMenu.disabled = fieldMenu.disabled = true;
     loadScene()
       .then(() => status(`viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, drawing…`))

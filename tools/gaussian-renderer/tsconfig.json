@@ -31,6 +31,7 @@
     "../../client/src/renderer/gaussian/gaussianLightCache.ts",
     "../../client/src/renderer/gaussian/gaussianVolumePass.ts",
     "../../client/src/renderer/gaussian/gaussianSplatPass.ts",
-    "../../client/src/renderer/gaussian/bloomComposite.ts"
+    "../../client/src/renderer/gaussian/bloomComposite.ts",
+    "../../client/src/renderer/gaussian/gpuTimer.ts"
   ]
 }

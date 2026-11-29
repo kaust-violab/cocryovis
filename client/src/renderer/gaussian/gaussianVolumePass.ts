@@ -235,10 +235,10 @@ export class GaussianVolumePass {
   /**
    * Recomputes ambient occlusion and shadow per Gaussian. Needed for
    * LightingMode.Cached, after the camera, the transfer functions or the
-   * lighting parameters changed.
+   * lighting parameters changed. With a timer, the cache pass is timed.
    */
-  updateLightCache(encoder: GPUCommandEncoder) {
-    this.lightCache?.update(encoder);
+  updateLightCache(encoder: GPUCommandEncoder, timer?: GpuTimer) {
+    this.lightCache?.update(encoder, timer);
   }
 
   /**

@@ -10,6 +10,7 @@ import type { ClippingPlaneManager } from "../volume/clippingPlaneManager";
 import type { VolumeManager } from "../volume/volumeManager";
 import type { ExtParametersBuffer } from "./extParametersBuffer";
 import type { GaussianScene } from "./gaussianScene";
+import type { GpuTimer } from "./gpuTimer";
 
 export interface GaussianSharedInputs {
   device: GPUDevice;
@@ -109,10 +110,16 @@ export class GaussianLightCache {
     });
   }
 
-  update(encoder: GPUCommandEncoder) {
+  /**
+   * Records the compute pass. With a timer, the pass also writes GPU
+   * timestamps; the caller resolves and reads them (see GpuTimer).
+   */
+  update(encoder: GPUCommandEncoder, timer?: GpuTimer) {
     const group = this.bindGroup.getGPUBindGroup();
     if (!group) return;
-    const pass = encoder.beginComputePass();
+    const pass = encoder.beginComputePass(
+      timer ? { timestampWrites: timer.timestampWrites } : undefined
+    );
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, group);
     pass.setBindGroup(1, this.sceneBindGroup);
