@@ -9,6 +9,7 @@ import { FullscreenComposite } from "@/renderer/core/fullscreenComposite";
 import { GpuTimer } from "@/renderer/gaussian/gpuTimer";
 import { FreeOrbitCameraController } from "@/renderer/cameraControllers/freeOrbitCameraController";
 import { Accumulator } from "./accumulator";
+import { GaussianSplatPass } from "@/renderer/gaussian/gaussianSplatPass";
 
 
 // status line and canvas of viewer.html, "!" = it exists, "as" = it is a canvas
@@ -65,8 +66,9 @@ async function main()
     let look: "fast" | "reference" = "reference";
     // field the pass reads: the gaussians, the original voxel data of the preset, or the voxelisation of its gaussians
     let field: "gaussian" | "data" | "fit" = "gaussian";
-    // variant: marched with the light computed per sample (GM) or read from a cache per gaussian (GC)
-    let variant: "GM" | "GC" = "GM";
+    // variant: marched with the light computed per sample (GM) or read from a cache per gaussian (GC), or splats re-fitted (GSr) or plain (GSp)
+    let variant: "GM" | "GC" | "GSr" | "GSp" = "GM";
+    const marched = (v: string) => v === "GM" || v === "GC"; // the two variants of the marched pass
 
     // connect the canvas to the device, in the pixel format the screen prefers
     const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
@@ -76,17 +78,17 @@ async function main()
     // everything that depends on the scene: loadScene() makes it again when the scene menu changes
     let scene = { count: 0 };
     let pass!: GaussianVolumePass; // "!" = loadScene() assigns it before the first frame
+    let splats: GaussianSplatPass | undefined; // the splat pass, only with GSr and GSp (then pass is not used)
     let accum!: Accumulator;
     let composite!: FullscreenComposite;
     let orbit: FreeOrbitCameraController | undefined;
     let loading = false; // true while a scene loads: tick() draws nothing
+    let classified = false; // splats: classify() done for the current pass and transfer functions
     async function loadScene() {
     loading = true;
     // the frame in flight still reads the old buffers: let the gpu finish before destroying them
     await h.device.queue.onSubmittedWorkDone();
     orbit?.dispose(); // remove its mouse listeners
-    pass?.destroy();
-    accum?.destroy();
 
     // download the scene, upload it to the gpu and build the grid (takes a few seconds)
     status(`viewer: ${gpu}, loading ${preset.scene}…`);
@@ -101,9 +103,18 @@ async function main()
     // it starts from the camera applyCommon just set (whole) and moves h.camera, which the pass reads every frame
     // (the 3 is a start radius that the controller replaces with the real camera distance)
     orbit = new FreeOrbitCameraController(h.camera, canvas, 3);
+    await makePass();
+    }
+    // the pass of the current variant, its average and the copy to the canvas (the variant menu calls only this: scene and camera stay)
+    async function makePass() {
+    loading = true;
+    await h.device.queue.onSubmittedWorkDone(); // the frame in flight may still use the old pass
+    if (!splats) pass?.destroy(); // the marched pass is alive only while there are no splats
+    splats?.destroy();
+    accum?.destroy();
 
-    // the marched pass, created once per scene: framebuffer, bindings and pipeline (shader compile)
-    pass = new GaussianVolumePass({
+    // the marched pass (GM, GC): framebuffer, bindings and pipeline (shader compile)
+    if (marched(variant)) pass = new GaussianVolumePass({
     device: h.device,
     width: SIZE,
     height: SIZE,
@@ -114,9 +125,23 @@ async function main()
     extParameters: h.extParameters,
     field: field === "gaussian" ? { kind: "gaussian", scene: h.scene! } : { kind: "voxel" },
     });
+    // splats (GSr re-fitted with 32 samples per gaussian, GSp plain): classify, light, sort and draw
+    splats = marched(variant) ? undefined : new GaussianSplatPass({
+    device: h.device,
+    width: SIZE,
+    height: SIZE,
+    format: "rgba8unorm",
+    camera: h.camera,
+    ...h.managers,
+    renderingParameters: h.renderingParameters,
+    extParameters: h.extParameters,
+    scene: h.scene!,
+    options: { refitSamples: variant === "GSr" ? 32 : 0 },
+    });
+    classified = false; // a new splat pass must classify before its first draw
 
     // running average of the pass frames (rgba16float), restarted whenever the camera moves
-    accum = new Accumulator(h.device, pass.framebuffer, SIZE, SIZE);
+    accum = new Accumulator(h.device, (splats ?? pass).framebuffer, SIZE, SIZE);
     // copies the averaged image to the canvas with one full-screen triangle
     composite = new FullscreenComposite(h.device, canvasFormat, accum.target);
     loading = false;
@@ -127,13 +152,22 @@ async function main()
 
   // gpu stopwatch for the marched pass, only if the device has timestamp-query
   const timer = h.canTime ? new GpuTimer(h.device) : undefined;
-  // gpu stopwatch for the light cache (GC); it writes its own median line in the terminal
-  const lightClock = h.canTime ? new PassClock(h.device, "light cache", MEDIAN_FRAMES, () => `${preset.scene}, ${field}, ${variant}, ${look}`) : undefined;
+  // stopwatches of the other passes, each writes its own median line in the terminal: light cache (GC)
+  const where = () => `${preset.scene}, ${field}, ${variant}, ${look}`;
+  const lightClock = h.canTime ? new PassClock(h.device, "light cache", MEDIAN_FRAMES, where) : undefined;
+  // splats: classify, light and draw on the gpu, the depth sort on the cpu
+  const classifyClock = h.canTime ? new PassClock(h.device, "classify", MEDIAN_FRAMES, where) : undefined;
+  const splatLightClock = h.canTime ? new PassClock(h.device, "splat light", MEDIAN_FRAMES, where) : undefined;
+  const sortClock = h.canTime ? new PassClock(h.device, "sort", MEDIAN_FRAMES, where, "cpu") : undefined;
+  const drawClock = h.canTime ? new PassClock(h.device, "draw", MEDIAN_FRAMES, where) : undefined;
+  const splatClocks = [classifyClock, splatLightClock, sortClock, drawClock].filter((c) => c !== undefined);
+  const clocks = [lightClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
   const samples: number[] = []; // last MEDIAN_FRAMES pass times in ms
   let timedFrames = 0; // all timed frames so far, the first one included
   let frames = 0; // all drawn frames
   // redraw only when something changed: the camera tells us when it moves
   let dirty = true; // true at the start, the first frame must be drawn
+  let measure = false; // measure menu: redraw every frame as if the camera moved
   h.camera.observable.observe(() => {
     dirty = true;
   });
@@ -142,7 +176,8 @@ async function main()
   let inFlight = false;
 
   // the fast look ignores frameSeed (guide, Q1): its frames are all equal, so one frame is the final image
-  const accumFrames = () => (look === "reference" ? ACCUM_FRAMES : 1);
+  // splats do not average either (guide, A1 table: nothing changes, nothing to do)
+  const accumFrames = () => (look === "reference" && !splats ? ACCUM_FRAMES : 1);
 
   // one gpu time arrives: skip the first frame (shader compile) and negative values (counter reset)
   function record(ms: number) {
@@ -154,6 +189,29 @@ async function main()
     if (timedFrames % MEDIAN_FRAMES === 1) {
       console.log(`viewer: ${preset.scene}, ${field}, ${variant}, ${look}, marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length} frames)`);
     }
+  }
+
+  // splats: classify once (after loading or a transfer function change), then light, sort and draw (guide, A1 table)
+  // returns the stopwatches used, to read them after submit
+  function drawSplats(encoder: GPUCommandEncoder, s: GaussianSplatPass) {
+    const timed: PassClock[] = [];
+    // one gpu stage, timed if its stopwatch is free
+    const stage = (clock: PassClock | undefined, run: (timer?: GpuTimer) => void) => {
+      const free = clock !== undefined && clock.ready;
+      run(free ? clock.timer : undefined);
+      if (free) {
+        clock.timer.resolve(encoder);
+        timed.push(clock);
+      }
+    };
+    if (!classified) stage(classifyClock, (t) => s.classify(encoder, t)); // re-fit every gaussian to the classified field
+    classified = true;
+    stage(splatLightClock, (t) => s.light(encoder, t)); // occlusion and shadow per splat (follows the camera)
+    const t0 = performance.now();
+    s.sort(); // depth order of the gaussians, nearest first, on the cpu
+    sortClock?.add(performance.now() - t0);
+    stage(drawClock, (t) => s.render(encoder, [0, 0, 0, 1], t)); // splats front to back, then resolve into the framebuffer
+    return timed;
   }
 
   // one frame: the pass draws into its framebuffer, then the composite copies it to the canvas
@@ -171,8 +229,10 @@ async function main()
     if (lightTimed) lightClock.timer.resolve(encoder);
 
     // time this frame only if the stopwatch is free (its read buffer is not busy)
-    const timed = timer !== undefined && timer.ready;
-    pass.render(encoder, [0, 0, 0, 1], timed ? timer : undefined);
+    const timed = !splats && timer !== undefined && timer.ready;
+    // splats (GSr, GSp) draw with their own stopwatches, the marched pass (GM, GC) with this one
+    const splatTimed = splats ? drawSplats(encoder, splats) : [];
+    if (!splats) pass.render(encoder, [0, 0, 0, 1], timed ? timer : undefined);
     if (timed) timer.resolve(encoder); // copy the two timestamps to the read buffer
     // add this frame to the average (weight 1/n)
     accum.add(encoder);
@@ -199,17 +259,22 @@ async function main()
     // the gpu time arrives later, when the gpu has finished this frame
     if (timed) timer.read().then(record).catch(() => {});
     if (lightTimed) lightClock.read();
+    for (const c of splatTimed) c.read();
 
     frames++;
-    const time = samples.length
+    const time = splats ? splatClocks.map((c) => c.text).join(", ") : samples.length
       ? `marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length})`
       : timer ? "measuring…" : "no gpu timer (timestamp-query missing)";
     const light = variant === "GC" && lightClock ? `, ${lightClock.text}` : "";
-    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}`;
+    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, ${look}, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}`;
   }
   
   // runs at every screen refresh; draws if the camera moved or the average is not complete, and the gpu is free
   function tick() {
+    if (measure) {
+      dirty = true; // as if the camera moved: new frame, light cache (GC) again
+      classified = false; // splats classify again too
+    }
     if (!loading && !lost && !inFlight && (dirty || accum.count < accumFrames())) {
       if (dirty) accum.reset(); // the camera moved: start a new average
       dirty = false; // cleared before drawing: a camera move during this frame sets it again
@@ -228,51 +293,63 @@ async function main()
     updateVariantMenu();
     reload();
   });
-  // variant: changes only a uniform (the cache exists for every gaussian scene), no reload
-  const variantMenu = addSelect(panel, "variant", [{ value: "GM", label: "GM: marched" }, { value: "GC", label: "GC: cached light" }], variant, (value) => {
-    variant = value as "GM" | "GC";
+  // variant: GM <-> GC changes only a uniform; to or from splats it builds the new pass (scene and camera stay)
+  const variantMenu = addSelect(panel, "variant", [{ value: "GM", label: "GM: marched" }, { value: "GC", label: "GC: cached light" }, { value: "GSr", label: "GSr: splats refit" }, { value: "GSp", label: "GSp: splats plain" }], variant, (value) => {
+    const before = variant;
+    variant = value as "GM" | "GC" | "GSr" | "GSp";
     h.extParameters.set({ lightingMode: variant === "GC" ? LightingMode.Cached : LightingMode.PerSample });
     samples.length = 0; // the marched pass costs differently
     timedFrames = 0;
-    lightClock?.reset();
+    clocks.forEach((c) => c.reset());
     updateFieldMenu(); // voxel fields only with GM
     dirty = true; // new image: new average (and GC fills its cache)
+    // splats and the marched pass are different passes: build the new one (GM <-> GC only changes the uniform)
+    if (!(marched(before) && marched(variant))) reload(makePass);
   });
   addSelect(panel, "look", [{ value: "reference", label: "reference" }, { value: "fast", label: "fast (cocryovis)" }], look, (value) => {
     look = value as "fast" | "reference";
     h.extParameters.set({ lookMode: look === "reference" ? LookMode.Reference : LookMode.Fast });
     samples.length = 0; // another look costs differently
     timedFrames = 0;
-    lightClock?.reset();
+    clocks.forEach((c) => c.reset());
     dirty = true; // new image: start a new average
+  });
+  // measure: every frame redraws and redoes every stage (light cache, classify) without moving the camera,
+  // so each stopwatch gets its median at a fixed camera; the image does not average meanwhile
+  addSelect(panel, "measure", [{ value: "off", label: "off" }, { value: "on", label: "on: every frame" }], "off", (value) => {
+    measure = value === "on";
+    samples.length = 0; // only times of measured frames
+    timedFrames = 0;
+    clocks.forEach((c) => c.reset());
   });
   // field: gaussians always; voxels only where this scene has them (greyed out otherwise)
   const hasField = (f: string) => f === "gaussian" || (f === "data" && !!preset.dataVolume) || (f === "fit" && !!preset.voxels);
   const fieldMenu = addSelect(panel, "field", [{ value: "gaussian", label: "gaussians" }, { value: "data", label: "voxels: data" }, { value: "fit", label: "voxels: of the gaussians" }], field, (value) => {
     field = value as "gaussian" | "data" | "fit";
-    updateVariantMenu(); // GC only on gaussians
+    updateVariantMenu(); // GC and splats only on gaussians
     reload();
   });
   const updateFieldMenu = () => {
     for (const option of fieldMenu.options) option.disabled = !hasField(option.value) || (variant !== "GM" && option.value !== "gaussian");
   };
   updateFieldMenu();
-  // GC reads a cache that lives on the gaussians: greyed out on voxel fields
+  // GC and the splats live on the gaussians: greyed out on voxel fields
   const updateVariantMenu = () => {
     for (const option of variantMenu.options) option.disabled = option.value !== "GM" && field !== "gaussian";
   };
   updateVariantMenu();
 
-  // loads the scene again with the current choices (camera back to the preset's); the menus are off meanwhile
-  function reload() {
+  // loads the scene again with the current choices (camera back to the preset's), or only the pass (load = makePass);
+  // the menus are off meanwhile
+  function reload(load: () => Promise<void> = loadScene) {
     samples.length = 0; // times of the old setting do not count
     timedFrames = 0;
-    lightClock?.reset();
-    sceneMenu.disabled = fieldMenu.disabled = true;
-    loadScene()
+    clocks.forEach((c) => c.reset());
+    sceneMenu.disabled = fieldMenu.disabled = variantMenu.disabled = true;
+    load()
       .then(() => status(`viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, drawing…`))
       .catch((e) => (info.textContent = `ERROR: ${e instanceof Error ? e.message : e}`))
-      .finally(() => (sceneMenu.disabled = fieldMenu.disabled = false));
+      .finally(() => (sceneMenu.disabled = fieldMenu.disabled = variantMenu.disabled = false));
   }
 
   status(`viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, drawing…`);

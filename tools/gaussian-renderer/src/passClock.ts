@@ -1,5 +1,6 @@
 // gpu stopwatch of one pass that keeps the median of its last times, for the passes added after the marched one
-// (light cache now; splats and bloom later). the marched pass keeps its own code in viewer.ts
+// (light cache, splats; bloom later). the marched pass keeps its own code in viewer.ts. a cpu step (the splat sort)
+// measures itself with performance.now() and calls add(); its gpu timer stays unused
 
 import { GpuTimer } from "@/renderer/gaussian/gpuTimer"; 
 
@@ -15,8 +16,9 @@ export class PassClock {
   private readonly samples: number[] = []; // last `size` times in ms
   private timed = 0; // all times received so far, the first one included
 
-  // name: how the pass appears on screen; size: frames in the median; where: scene and settings for the terminal line
-  constructor(device: GPUDevice, readonly name: string, private readonly size: number, private readonly where: () => string) {
+  // name: how the pass appears on screen; size: frames in the median; where: scene and settings for the terminal line;
+  // clock: where the time is measured, for the text
+  constructor(device: GPUDevice, readonly name: string, private readonly size: number, private readonly where: () => string, private readonly clock: "gpu" | "cpu" = "gpu") {
     this.timer = new GpuTimer(device);
   }
 
@@ -25,19 +27,22 @@ export class PassClock {
     return this.timer.ready;
   }
 
-  // call after submit: the time arrives when the gpu has finished; skips the first one (shader compile) and negative ones (counter reset)
+  // call after submit: the time arrives when the gpu has finished
   read() {
     this.timer
       .read()
-      .then((ms) => {
-        this.timed++;
-        if (this.timed === 1 || ms < 0) return;
-        this.samples.push(ms);
-        if (this.samples.length > this.size) this.samples.shift(); // keep only the newest ones
-        // every `size` times, one line in the terminal to copy the number
-        if (this.timed % this.size === 1) console.log(`viewer: ${this.where()}, ${this.text}`);
-      })
+      .then((ms) => this.add(ms))
       .catch(() => {});
+  }
+
+  // one time in ms: skips the first one (shader compile, first sort) and negative ones (counter reset)
+  add(ms: number) {
+    this.timed++;
+    if (this.timed === 1 || ms < 0) return;
+    this.samples.push(ms);
+    if (this.samples.length > this.size) this.samples.shift(); // keep only the newest ones
+    // every `size` times, one line in the terminal to copy the number
+    if (this.timed % this.size === 1) console.log(`viewer: ${this.where()}, ${this.text}`);
   }
 
   // times of an old setting do not count
@@ -49,7 +54,7 @@ export class PassClock {
   // for the status line
   get text() {
     return this.samples.length
-      ? `${this.name} ${median(this.samples).toFixed(2)} ms (gpu, median of ${this.samples.length})`
+      ? `${this.name} ${median(this.samples).toFixed(2)} ms (${this.clock}, median of ${this.samples.length})`
       : `${this.name} measuring…`;
   }
 }

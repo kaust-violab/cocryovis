@@ -19,6 +19,7 @@ import {
   type GaussianSharedInputs,
 } from "./gaussianLightCache";
 import { FLOATS_PER_GAUSSIAN_GPU, type GaussianScene } from "./gaussianScene";
+import type { GpuTimer } from "./gpuTimer";
 
 const ACCUMULATION_FORMAT: GPUTextureFormat = "rgba16float";
 
@@ -465,12 +466,15 @@ export class GaussianSplatPass {
 
   /**
    * Re-fits every Gaussian to the classified field. Needed after a transfer
-   * function, the channel visibility or the clipping plane changed.
+   * function, the channel visibility or the clipping plane changed. With a
+   * timer, the pass also writes GPU timestamps (see GpuTimer).
    */
-  classify(encoder: GPUCommandEncoder) {
+  classify(encoder: GPUCommandEncoder, timer?: GpuTimer) {
     const group = this.classifyBindGroup.getGPUBindGroup();
     if (!group) return;
-    const pass = encoder.beginComputePass();
+    const pass = encoder.beginComputePass(
+      timer ? { timestampWrites: timer.timestampWrites } : undefined
+    );
     pass.setPipeline(this.classifyPipeline);
     pass.setBindGroup(0, group);
     pass.setBindGroup(1, this.classifySceneBindGroup);
@@ -480,12 +484,15 @@ export class GaussianSplatPass {
 
   /**
    * Lights every visible splat. Needed after classify() and after the camera
-   * or a lighting parameter changed.
+   * or a lighting parameter changed. With a timer, the pass also writes GPU
+   * timestamps (see GpuTimer).
    */
-  light(encoder: GPUCommandEncoder) {
+  light(encoder: GPUCommandEncoder, timer?: GpuTimer) {
     const group = this.lightBindGroup.getGPUBindGroup();
     if (!group) return;
-    const pass = encoder.beginComputePass();
+    const pass = encoder.beginComputePass(
+      timer ? { timestampWrites: timer.timestampWrites } : undefined
+    );
     pass.setPipeline(this.lightPipeline);
     pass.setBindGroup(0, group);
     pass.setBindGroup(1, this.lightSceneBindGroup);
@@ -557,7 +564,12 @@ export class GaussianSplatPass {
     );
   }
 
-  render(encoder: GPUCommandEncoder, clearColor: GPUColor) {
+  /**
+   * Records the splats and the resolve. With a timer, the first timestamp is
+   * written at the start of the splats and the second at the end of the
+   * resolve, so the time covers both passes.
+   */
+  render(encoder: GPUCommandEncoder, clearColor: GPUColor, timer?: GpuTimer) {
     this.device.queue.writeBuffer(
       this.splatParamsBuffer,
       0,
@@ -577,6 +589,7 @@ export class GaussianSplatPass {
     this.device.queue.writeBuffer(this.resolveParamsBuffer, 0, resolveParams);
 
     const splatGroup = this.splatBindGroup.getGPUBindGroup();
+    const writes = timer?.timestampWrites;
     const splats = encoder.beginRenderPass({
       colorAttachments: [
         {
@@ -586,6 +599,10 @@ export class GaussianSplatPass {
           storeOp: "store",
         },
       ],
+      timestampWrites: writes && {
+        querySet: writes.querySet,
+        beginningOfPassWriteIndex: writes.beginningOfPassWriteIndex,
+      },
     });
     if (splatGroup && this.scene.count > 0) {
       splats.setPipeline(this.splatPipeline);
@@ -602,9 +619,14 @@ export class GaussianSplatPass {
         { binding: 1, resource: { buffer: this.resolveParamsBuffer } },
       ],
     });
-    const resolve = encoder.beginRenderPass(
-      this.framebuffer.getRenderPassDescriptor(clearColor)
-    );
+    const descriptor = this.framebuffer.getRenderPassDescriptor(clearColor);
+    if (writes) {
+      descriptor.timestampWrites = {
+        querySet: writes.querySet,
+        endOfPassWriteIndex: writes.endOfPassWriteIndex,
+      };
+    }
+    const resolve = encoder.beginRenderPass(descriptor);
     resolve.setPipeline(this.resolvePipeline);
     resolve.setBindGroup(0, this.resolveBindGroup);
     resolve.draw(3);
