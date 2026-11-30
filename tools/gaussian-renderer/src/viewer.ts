@@ -25,6 +25,9 @@ const MEDIAN_FRAMES = 30; //timed frames that goes into the median
 // how many frames are averaged while the camera rests (grain falls with the square root: 64 frames = 8 times less)
 const ACCUM_FRAMES = 64;
 
+// a drag counts as stopped when the camera has not changed for this long (ms); until then the marched pass draws at half resolution
+const MOVE_SETTLE_MS = 150;
+
 // errors: on the page and in the terminal
 function showError(e: unknown) {
     const message = e instanceof Error ? e.message : String(e);
@@ -81,6 +84,7 @@ async function main()
     let splats: GaussianSplatPass | undefined; // the splat pass, only with GSr and GSp (then pass is not used)
     let accum!: Accumulator;
     let composite!: FullscreenComposite;
+    let direct!: FullscreenComposite; // while moving: the half-size marched frame straight to the canvas, without averaging
     let orbit: FreeOrbitCameraController | undefined;
     let loading = false; // true while a scene loads: tick() draws nothing
     let classified = false; // splats: classify() done for the current pass and transfer functions
@@ -144,6 +148,7 @@ async function main()
     accum = new Accumulator(h.device, (splats ?? pass).framebuffer, SIZE, SIZE);
     // copies the averaged image to the canvas with one full-screen triangle
     composite = new FullscreenComposite(h.device, canvasFormat, accum.target);
+    if (marched(variant)) direct = new FullscreenComposite(h.device, canvasFormat, pass.framebuffer);
     loading = false;
     }
     await loadScene();
@@ -155,21 +160,26 @@ async function main()
   // stopwatches of the other passes, each writes its own median line in the terminal: light cache (GC)
   const where = () => `${preset.scene}, ${field}, ${variant}, ${look}`;
   const lightClock = h.canTime ? new PassClock(h.device, "light cache", MEDIAN_FRAMES, where) : undefined;
+  // marched pass at half resolution, while the camera moves (the full-resolution one keeps its own code below)
+  const halfClock = h.canTime ? new PassClock(h.device, "marched pass, half res", MEDIAN_FRAMES, where) : undefined;
   // splats: classify, light and draw on the gpu, the depth sort on the cpu
   const classifyClock = h.canTime ? new PassClock(h.device, "classify", MEDIAN_FRAMES, where) : undefined;
   const splatLightClock = h.canTime ? new PassClock(h.device, "splat light", MEDIAN_FRAMES, where) : undefined;
   const sortClock = h.canTime ? new PassClock(h.device, "sort", MEDIAN_FRAMES, where, "cpu") : undefined;
   const drawClock = h.canTime ? new PassClock(h.device, "draw", MEDIAN_FRAMES, where) : undefined;
   const splatClocks = [classifyClock, splatLightClock, sortClock, drawClock].filter((c) => c !== undefined);
-  const clocks = [lightClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
+  const clocks = [lightClock, halfClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
   const samples: number[] = []; // last MEDIAN_FRAMES pass times in ms
   let timedFrames = 0; // all timed frames so far, the first one included
   let frames = 0; // all drawn frames
   // redraw only when something changed: the camera tells us when it moves
   let dirty = true; // true at the start, the first frame must be drawn
   let measure = false; // measure menu: redraw every frame as if the camera moved
+  let moveRes: "half" | "full" = "half"; // moving menu: resolution of the marched pass while the camera moves
+  let lastMove = 0; // time of the last camera change (performance.now, ms)
   h.camera.observable.observe(() => {
     dirty = true;
+    lastMove = performance.now();
   });
 
   // one frame at a time: true from submit until the gpu has finished that frame
@@ -215,7 +225,13 @@ async function main()
   }
 
   // one frame: the pass draws into its framebuffer, then the composite copies it to the canvas
-  function frame() {
+  // low: the camera is moving, so the marched pass draws at half resolution and the frame goes straight to the canvas
+  function frame(low: boolean) {
+    // the marched pass and the canvas take the size of this frame (resize does nothing if the size is the same;
+    // the canvas keeps its size on screen, the browser scales the half-size image up)
+    const size = low ? SIZE / 2 : SIZE;
+    if (!splats) pass.resize(size, size);
+    if (canvas.width !== size) canvas.width = canvas.height = size;
     const encoder = h.device.createCommandEncoder();
     // new random numbers for this frame (ray jitter, occlusion and shadow samples)
     seed++;
@@ -229,13 +245,15 @@ async function main()
     if (lightTimed) lightClock.timer.resolve(encoder);
 
     // time this frame only if the stopwatch is free (its read buffer is not busy)
-    const timed = !splats && timer !== undefined && timer.ready;
+    const timed = !splats && !low && timer !== undefined && timer.ready;
+    const halfTimed = low && halfClock !== undefined && halfClock.ready; // half-size frames have their own stopwatch
     // splats (GSr, GSp) draw with their own stopwatches, the marched pass (GM, GC) with this one
     const splatTimed = splats ? drawSplats(encoder, splats) : [];
-    if (!splats) pass.render(encoder, [0, 0, 0, 1], timed ? timer : undefined);
+    if (!splats) pass.render(encoder, [0, 0, 0, 1], timed ? timer : halfTimed ? halfClock.timer : undefined);
     if (timed) timer.resolve(encoder); // copy the two timestamps to the read buffer
-    // add this frame to the average (weight 1/n)
-    accum.add(encoder);
+    if (halfTimed) halfClock.timer.resolve(encoder);
+    // add this frame to the average (weight 1/n); not while moving
+    if (!low) accum.add(encoder);
 
     const screen = encoder.beginRenderPass({
       colorAttachments: [
@@ -247,7 +265,7 @@ async function main()
         },
       ],
     });
-    composite.render(screen);
+    (low ? direct : composite).render(screen);
     screen.end();
     h.device.queue.submit([encoder.finish()]);
     // the next frame waits until the gpu has finished this one (no queue of old frames, no lag)
@@ -259,6 +277,7 @@ async function main()
     // the gpu time arrives later, when the gpu has finished this frame
     if (timed) timer.read().then(record).catch(() => {});
     if (lightTimed) lightClock.read();
+    if (halfTimed) halfClock.read();
     for (const c of splatTimed) c.read();
 
     frames++;
@@ -266,7 +285,8 @@ async function main()
       ? `marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length})`
       : timer ? "measuring…" : "no gpu timer (timestamp-query missing)";
     const light = variant === "GC" && lightClock ? `, ${lightClock.text}` : "";
-    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, ${look}, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}`;
+    const half = !splats && moveRes === "half" && halfClock ? `, ${halfClock.text}` : "";
+    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, ${look}, ${size} px, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}${half}`;
   }
   
   // runs at every screen refresh; draws if the camera moved or the average is not complete, and the gpu is free
@@ -274,11 +294,16 @@ async function main()
     if (measure) {
       dirty = true; // as if the camera moved: new frame, light cache (GC) again
       classified = false; // splats classify again too
+      lastMove = performance.now(); // and it counts as moving (half resolution if the moving menu says so)
     }
-    if (!loading && !lost && !inFlight && (dirty || accum.count < accumFrames())) {
+    // still moving: the camera changed less than MOVE_SETTLE_MS ago (a short pause in a drag is not a stop)
+    const moving = performance.now() - lastMove < MOVE_SETTLE_MS;
+    if (!loading && !lost && !inFlight && (dirty || (!moving && accum.count < accumFrames()))) {
       if (dirty) accum.reset(); // the camera moved: start a new average
+      // half resolution only while moving and only for the marched pass (the splat draw costs 1-3 ms at any size)
+      const low = dirty && moving && moveRes === "half" && !splats;
       dirty = false; // cleared before drawing: a camera move during this frame sets it again
-      frame();
+      frame(low);
     }
     requestAnimationFrame(tick);
   }
@@ -321,6 +346,10 @@ async function main()
     samples.length = 0; // only times of measured frames
     timedFrames = 0;
     clocks.forEach((c) => c.reset());
+  });
+  // moving: resolution of the marched pass while the camera moves (guide, A1); at rest it is always full and averaged
+  addSelect(panel, "moving", [{ value: "half", label: "half resolution" }, { value: "full", label: "full resolution" }], moveRes, (value) => {
+    moveRes = value as "half" | "full";
   });
   // field: gaussians always; voxels only where this scene has them (greyed out otherwise)
   const hasField = (f: string) => f === "gaussian" || (f === "data" && !!preset.dataVolume) || (f === "fit" && !!preset.voxels);
