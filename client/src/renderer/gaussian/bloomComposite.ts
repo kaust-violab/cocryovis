@@ -3,6 +3,7 @@ import bloomBlurShader from "@/assets/shaders/gaussian/gv_bloom_blur.fs.wgsl?raw
 import bloomCompositeShader from "@/assets/shaders/gaussian/gv_bloom_composite.fs.wgsl?raw";
 
 import type { Framebuffer } from "../core/framebuffer";
+import type { GpuTimer } from "./gpuTimer";
 
 export interface BloomSettings {
   /** Mean brightness below which a pixel does not bloom. */
@@ -162,8 +163,11 @@ export class BloomComposite {
     return this.targets;
   }
 
-  /** Runs the two blur passes. */
-  prepare(encoder: GPUCommandEncoder) {
+  /**
+   * Runs the two blur passes. With a timer, the first timestamp is written at
+   * the start of the x pass and the second at the end of the y pass.
+   */
+  prepare(encoder: GPUCommandEncoder, timer?: GpuTimer) {
     const targets = this.ensureTargets();
     const amount =
       this.settings.radius * Math.max(targets.width, targets.height);
@@ -179,10 +183,12 @@ export class BloomComposite {
       0,
       new Float32Array([0, 1, amount, -1, strength, 0, 0, 0])
     );
+    const writes = timer?.timestampWrites;
     const blur = (
       source: GPUTextureView,
       target: GPUTexture,
-      params: GPUBuffer
+      params: GPUBuffer,
+      timestampWrites?: GPURenderPassTimestampWrites
     ) => {
       const pass = encoder.beginRenderPass({
         colorAttachments: [
@@ -193,6 +199,7 @@ export class BloomComposite {
             storeOp: "store",
           },
         ],
+        timestampWrites,
       });
       pass.setPipeline(this.blurPipeline);
       pass.setBindGroup(
@@ -209,8 +216,24 @@ export class BloomComposite {
       pass.draw(3);
       pass.end();
     };
-    blur(this.input.getColorView(), targets.a, this.paramsX);
-    blur(targets.a.createView(), targets.b, this.paramsY);
+    blur(
+      this.input.getColorView(),
+      targets.a,
+      this.paramsX,
+      writes && {
+        querySet: writes.querySet,
+        beginningOfPassWriteIndex: writes.beginningOfPassWriteIndex,
+      }
+    );
+    blur(
+      targets.a.createView(),
+      targets.b,
+      this.paramsY,
+      writes && {
+        querySet: writes.querySet,
+        endOfPassWriteIndex: writes.endOfPassWriteIndex,
+      }
+    );
   }
 
   /** Draws image + bloom into the current render pass. */

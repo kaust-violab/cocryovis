@@ -10,6 +10,7 @@ import { GpuTimer } from "@/renderer/gaussian/gpuTimer";
 import { FreeOrbitCameraController } from "@/renderer/cameraControllers/freeOrbitCameraController";
 import { Accumulator } from "./accumulator";
 import { GaussianSplatPass } from "@/renderer/gaussian/gaussianSplatPass";
+import { BloomComposite } from "@/renderer/gaussian/bloomComposite";
 
 
 // status line and canvas of viewer.html, "!" = it exists, "as" = it is a canvas
@@ -85,6 +86,8 @@ async function main()
     let accum!: Accumulator;
     let composite!: FullscreenComposite;
     let direct!: FullscreenComposite; // while moving: the half-size marched frame straight to the canvas, without averaging
+    let bloom!: BloomComposite; // the same two copies with bloom (bloom menu)
+    let bloomDirect!: BloomComposite;
     let orbit: FreeOrbitCameraController | undefined;
     let loading = false; // true while a scene loads: tick() draws nothing
     let classified = false; // splats: classify() done for the current pass and transfer functions
@@ -114,8 +117,10 @@ async function main()
     loading = true;
     await h.device.queue.onSubmittedWorkDone(); // the frame in flight may still use the old pass
     if (!splats) pass?.destroy(); // the marched pass is alive only while there are no splats
+    if (!splats) bloomDirect?.destroy(); // and its bloom
     splats?.destroy();
     accum?.destroy();
+    bloom?.destroy();
 
     // the marched pass (GM, GC): framebuffer, bindings and pipeline (shader compile)
     if (marched(variant)) pass = new GaussianVolumePass({
@@ -149,6 +154,9 @@ async function main()
     // copies the averaged image to the canvas with one full-screen triangle
     composite = new FullscreenComposite(h.device, canvasFormat, accum.target);
     if (marched(variant)) direct = new FullscreenComposite(h.device, canvasFormat, pass.framebuffer);
+    // with bloom: bright pass, blur in x and y, added onto the image (default settings, set by eye: guide, Q2)
+    bloom = new BloomComposite(h.device, canvasFormat, accum.target);
+    if (marched(variant)) bloomDirect = new BloomComposite(h.device, canvasFormat, pass.framebuffer);
     loading = false;
     }
     await loadScene();
@@ -162,13 +170,15 @@ async function main()
   const lightClock = h.canTime ? new PassClock(h.device, "light cache", MEDIAN_FRAMES, where) : undefined;
   // marched pass at half resolution, while the camera moves (the full-resolution one keeps its own code below)
   const halfClock = h.canTime ? new PassClock(h.device, "marched pass, half res", MEDIAN_FRAMES, where) : undefined;
+  // bloom: the two blur passes (the addition onto the image is one more full-screen triangle, not timed)
+  const bloomClock = h.canTime ? new PassClock(h.device, "bloom", MEDIAN_FRAMES, where) : undefined;
   // splats: classify, light and draw on the gpu, the depth sort on the cpu
   const classifyClock = h.canTime ? new PassClock(h.device, "classify", MEDIAN_FRAMES, where) : undefined;
   const splatLightClock = h.canTime ? new PassClock(h.device, "splat light", MEDIAN_FRAMES, where) : undefined;
   const sortClock = h.canTime ? new PassClock(h.device, "sort", MEDIAN_FRAMES, where, "cpu") : undefined;
   const drawClock = h.canTime ? new PassClock(h.device, "draw", MEDIAN_FRAMES, where) : undefined;
   const splatClocks = [classifyClock, splatLightClock, sortClock, drawClock].filter((c) => c !== undefined);
-  const clocks = [lightClock, halfClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
+  const clocks = [lightClock, halfClock, bloomClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
   const samples: number[] = []; // last MEDIAN_FRAMES pass times in ms
   let timedFrames = 0; // all timed frames so far, the first one included
   let frames = 0; // all drawn frames
@@ -176,6 +186,7 @@ async function main()
   let dirty = true; // true at the start, the first frame must be drawn
   let measure = false; // measure menu: redraw every frame as if the camera moved
   let moveRes: "half" | "full" = "half"; // moving menu: resolution of the marched pass while the camera moves
+  let useBloom = false; // bloom menu
   let lastMove = 0; // time of the last camera change (performance.now, ms)
   h.camera.observable.observe(() => {
     dirty = true;
@@ -254,6 +265,11 @@ async function main()
     if (halfTimed) halfClock.timer.resolve(encoder);
     // add this frame to the average (weight 1/n); not while moving
     if (!low) accum.add(encoder);
+    // bloom: blur the image that goes to the canvas (the average, or the half-size frame while moving)
+    const glow = useBloom ? (low ? bloomDirect : bloom) : undefined;
+    const bloomTimed = glow !== undefined && bloomClock !== undefined && bloomClock.ready;
+    glow?.prepare(encoder, bloomTimed ? bloomClock.timer : undefined);
+    if (bloomTimed) bloomClock.timer.resolve(encoder);
 
     const screen = encoder.beginRenderPass({
       colorAttachments: [
@@ -265,7 +281,7 @@ async function main()
         },
       ],
     });
-    (low ? direct : composite).render(screen);
+    (glow ?? (low ? direct : composite)).render(screen);
     screen.end();
     h.device.queue.submit([encoder.finish()]);
     // the next frame waits until the gpu has finished this one (no queue of old frames, no lag)
@@ -278,6 +294,7 @@ async function main()
     if (timed) timer.read().then(record).catch(() => {});
     if (lightTimed) lightClock.read();
     if (halfTimed) halfClock.read();
+    if (bloomTimed) bloomClock.read();
     for (const c of splatTimed) c.read();
 
     frames++;
@@ -286,7 +303,8 @@ async function main()
       : timer ? "measuring…" : "no gpu timer (timestamp-query missing)";
     const light = variant === "GC" && lightClock ? `, ${lightClock.text}` : "";
     const half = !splats && moveRes === "half" && halfClock ? `, ${halfClock.text}` : "";
-    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, ${look}, ${size} px, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}${half}`;
+    const glowText = useBloom && bloomClock ? `, ${bloomClock.text}` : "";
+    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, ${look}, ${size} px, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}${half}${glowText}`;
   }
   
   // runs at every screen refresh; draws if the camera moved or the average is not complete, and the gpu is free
@@ -350,6 +368,13 @@ async function main()
   // moving: resolution of the marched pass while the camera moves (guide, A1); at rest it is always full and averaged
   addSelect(panel, "moving", [{ value: "half", label: "half resolution" }, { value: "full", label: "full resolution" }], moveRes, (value) => {
     moveRes = value as "half" | "full";
+    clocks.forEach((c) => c.reset()); // bloom costs differently at another size
+  });
+  // bloom: glow around bright parts, on the image shown; switching it starts a new average (like the look)
+  addSelect(panel, "bloom", [{ value: "off", label: "off" }, { value: "on", label: "on" }], "off", (value) => {
+    useBloom = value === "on";
+    bloomClock?.reset();
+    dirty = true;
   });
   // field: gaussians always; voxels only where this scene has them (greyed out otherwise)
   const hasField = (f: string) => f === "gaussian" || (f === "data" && !!preset.dataVolume) || (f === "fit" && !!preset.voxels);
