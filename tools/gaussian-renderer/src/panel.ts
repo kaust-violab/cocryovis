@@ -29,3 +29,15 @@ export function addSelect(
   panel.append(row);
   return select;
 }
+
+// replaces the options of a menu whose choices depend on the scene, and selects value
+export function setChoices(select: HTMLSelectElement, choices: Choice[], value: string) {
+  select.replaceChildren(); // remove the old options
+  for (const c of choices) {
+    const option = document.createElement("option");
+    option.value = c.value;
+    option.textContent = c.label;
+    select.append(option);
+  }
+  select.value = value;
+}

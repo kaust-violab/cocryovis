@@ -285,7 +285,12 @@ export class Harness {
       lightingMode: config.lighting === "cached" ? LightingMode.Cached : LightingMode.PerSample,
     });
     if (config.ext) this.extParameters.set(config.ext);
-    config.ramps.forEach((ramp, channel) => {
+    this.setRamps(config.ramps);
+  }
+
+  /** Transfer functions only, one ramp per channel (the viewer's ramps menu changes them without a reload). */
+  setRamps(ramps: RampConfig[]) {
+    ramps.forEach((ramp, channel) => {
       // Constant colour with an alpha ramp, as in the Nano-Oetzi transfer functions.
       const rgb = ramp.color.slice(0, 7);
       this.tfLut.setBreakpoints(channel, [

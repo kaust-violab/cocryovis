@@ -1,7 +1,7 @@
 //harness init + adapter info
 import { Harness } from "./harness";
 import { configFromPreset, loadPresets} from "./presets";
-import { addSelect } from "./panel";
+import { addSelect, setChoices } from "./panel";
 import { LightingMode, LookMode } from "@/renderer/gaussian/extParametersBuffer";
 import { PassClock } from "./passClock";
 import { GaussianVolumePass } from "@/renderer/gaussian/gaussianVolumePass"; //@/ is client dir
@@ -73,6 +73,8 @@ async function main()
     // variant: marched with the light computed per sample (GM) or read from a cache per gaussian (GC), or splats re-fitted (GSr) or plain (GSp)
     let variant: "GM" | "GC" | "GSr" | "GSp" = "GM";
     const marched = (v: string) => v === "GM" || v === "GC"; // the two variants of the marched pass
+    // ramp set of the preset in use (r1, r2, r3 or published); a new scene starts with its default one
+    let rampSet = preset.defaultRamps;
 
     // connect the canvas to the device, in the pixel format the screen prefers
     const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
@@ -105,7 +107,7 @@ async function main()
     if (field === "fit") await h.loadVoxelVolume(preset.channels.map((c) => `/data/scenes/${preset.voxels}_${c}.raw`), preset.dims);
 
     // camera, render parameters, look, lighting (per sample or cached) and transfer functions into their buffers
-    h.applyCommon({ ...configFromPreset(preset, look, SIZE), lighting: variant === "GC" ? "cached" : "per-sample" });
+    h.applyCommon({ ...configFromPreset(preset, look, SIZE), lighting: variant === "GC" ? "cached" : "per-sample", ramps: preset.ramps[rampSet] });
     // mouse control of the cocryovis client: right-button drag rotates around the view center, wheel zooms
     // it starts from the camera applyCommon just set (whole) and moves h.camera, which the pass reads every frame
     // (the 3 is a start radius that the controller replaces with the real camera distance)
@@ -166,7 +168,7 @@ async function main()
   // gpu stopwatch for the marched pass, only if the device has timestamp-query
   const timer = h.canTime ? new GpuTimer(h.device) : undefined;
   // stopwatches of the other passes, each writes its own median line in the terminal: light cache (GC)
-  const where = () => `${preset.scene}, ${field}, ${variant}, ${look}`;
+  const where = () => `${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}`;
   const lightClock = h.canTime ? new PassClock(h.device, "light cache", MEDIAN_FRAMES, where) : undefined;
   // marched pass at half resolution, while the camera moves (the full-resolution one keeps its own code below)
   const halfClock = h.canTime ? new PassClock(h.device, "marched pass, half res", MEDIAN_FRAMES, where) : undefined;
@@ -208,7 +210,7 @@ async function main()
     if (samples.length > MEDIAN_FRAMES) samples.shift(); // keep only the newest ones
     // every MEDIAN_FRAMES timed frames, one line in the terminal to copy the number
     if (timedFrames % MEDIAN_FRAMES === 1) {
-      console.log(`viewer: ${preset.scene}, ${field}, ${variant}, ${look}, marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length} frames)`);
+      console.log(`viewer: ${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length} frames)`);
     }
   }
 
@@ -304,7 +306,7 @@ async function main()
     const light = variant === "GC" && lightClock ? `, ${lightClock.text}` : "";
     const half = !splats && moveRes === "half" && halfClock ? `, ${halfClock.text}` : "";
     const glowText = useBloom && bloomClock ? `, ${bloomClock.text}` : "";
-    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, ${look}, ${size} px, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}${half}${glowText}`;
+    info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, ${look}, ramps ${rampSet}, ${size} px, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}${half}${glowText}`;
   }
   
   // runs at every screen refresh; draws if the camera moved or the average is not complete, and the gpu is free
@@ -334,6 +336,8 @@ async function main()
     fieldMenu.value = field;
     updateFieldMenu();
     updateVariantMenu();
+    rampSet = preset.defaultRamps; // the new scene has its own ramp sets
+    setChoices(rampMenu, rampChoices(), rampSet);
     reload();
   });
   // variant: GM <-> GC changes only a uniform; to or from splats it builds the new pass (scene and camera stay)
@@ -356,6 +360,17 @@ async function main()
     timedFrames = 0;
     clocks.forEach((c) => c.reset());
     dirty = true; // new image: start a new average
+  });
+  // ramps: the ramp sets of the preset, the default one marked; only the transfer functions change, no reload
+  const rampChoices = () => Object.keys(preset.ramps).map((k) => ({ value: k, label: k === preset.defaultRamps ? `${k} (default)` : k }));
+  const rampMenu = addSelect(panel, "ramps", rampChoices(), rampSet, (value) => {
+    rampSet = value;
+    h.setRamps(preset.ramps[rampSet]);
+    samples.length = 0; // what is visible changes, and with it the cost
+    timedFrames = 0;
+    clocks.forEach((c) => c.reset());
+    classified = false; // splats classify again (guide, A1 table: transfer function change)
+    dirty = true; // new image: new average (and GC fills its cache)
   });
   // measure: every frame redraws and redoes every stage (light cache, classify) without moving the camera,
   // so each stopwatch gets its median at a fixed camera; the image does not average meanwhile
