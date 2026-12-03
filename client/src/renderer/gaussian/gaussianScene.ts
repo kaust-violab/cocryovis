@@ -12,6 +12,8 @@
  * [0, 1]^3, the same space the voxel renderer samples its 3D texture in.
  */
 
+import { computeCellBounds, type CellBounds } from "./gaussianCellBounds";
+
 export interface GaussianSceneHeader {
   format: "cocryovis-gaussians";
   version: number;
@@ -285,6 +287,9 @@ export class GaussianScene {
   readonly indexBuffer: GPUBuffer;
   /** Per Gaussian: ambient occlusion, shadow, kernel sum at the centre, unused. */
   readonly lightCacheBuffer: GPUBuffer;
+  /** Upper bound of the field per cell and channel (see gaussianCellBounds.ts). */
+  readonly cellBounds: CellBounds;
+  readonly cellBoundBuffer: GPUBuffer;
 
   constructor(
     private readonly device: GPUDevice,
@@ -296,6 +301,7 @@ export class GaussianScene {
     this.count = header.count;
     this.packed = packGaussians(header, data);
     this.grid = buildGaussianGrid(this.packed, gridOptions);
+    this.cellBounds = computeCellBounds(header, data, this.packed, this.grid);
 
     const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
     this.gaussianBuffer = this.upload("Gaussians", this.packed.gpu, storage);
@@ -307,6 +313,11 @@ export class GaussianScene {
     this.indexBuffer = this.upload(
       "Gaussian grid indices",
       this.grid.indices,
+      storage
+    );
+    this.cellBoundBuffer = this.upload(
+      "Gaussian grid cell bounds",
+      this.cellBounds.data,
       storage
     );
     this.lightCacheBuffer = device.createBuffer({
@@ -374,5 +385,6 @@ export class GaussianScene {
     this.cellBuffer.destroy();
     this.indexBuffer.destroy();
     this.lightCacheBuffer.destroy();
+    this.cellBoundBuffer.destroy();
   }
 }

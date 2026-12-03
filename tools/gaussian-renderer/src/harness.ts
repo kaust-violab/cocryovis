@@ -30,6 +30,7 @@ import { GaussianVolumePass } from "@/renderer/gaussian/gaussianVolumePass";
 import { GaussianSplatPass } from "@/renderer/gaussian/gaussianSplatPass";
 import { BloomComposite, type BloomSettings } from "@/renderer/gaussian/bloomComposite";
 import type { Framebuffer } from "@/renderer/core/framebuffer";
+import { checkCellBounds } from "@/renderer/gaussian/gaussianCellBounds";
 
 export interface CameraConfig {
   position: [number, number, number];
@@ -231,6 +232,10 @@ export class Harness {
     this.volumeParameters.set({
       ratio: [size.x / maxSize, size.y / maxSize, size.z / maxSize, 1],
     });
+    // A3: the field bounds per cell, and a check that the field never exceeds them (violations must be 0)
+    const { packed, grid, cellBounds } = this.scene;
+    const boundCheck = checkCellBounds(packed, grid, cellBounds.data);
+    console.log(`harness: cell bounds of ${headerUrl}: ${Math.round(cellBounds.ms)} ms, ${JSON.stringify(boundCheck)}`);
     return {
       count: this.scene.count,
       gridDims: this.scene.grid.dims,
@@ -238,6 +243,8 @@ export class Harness {
       maxPerCell: this.scene.grid.maxPerCell,
       meanPerOccupiedCell: this.scene.grid.meanPerOccupiedCell,
       ms: performance.now() - t0,
+      cellBoundsMs: cellBounds.ms,
+      boundCheck,
     };
   }
 
