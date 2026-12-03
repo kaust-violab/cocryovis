@@ -290,6 +290,11 @@ export class GaussianScene {
   /** Upper bound of the field per cell and channel (see gaussianCellBounds.ts). */
   readonly cellBounds: CellBounds;
   readonly cellBoundBuffer: GPUBuffer;
+  /**
+   * Two visibility bits per cell, 16 cells per u32, written by
+   * GaussianCellVisibility. All ones until then: every cell counts as visible.
+   */
+  readonly cellBitsBuffer: GPUBuffer;
 
   constructor(
     private readonly device: GPUDevice,
@@ -319,6 +324,13 @@ export class GaussianScene {
       "Gaussian grid cell bounds",
       this.cellBounds.data,
       storage
+    );
+    this.cellBitsBuffer = this.upload(
+      "Gaussian grid cell bits",
+      new Uint32Array(Math.ceil(this.cellBounds.data.length / 16)).fill(
+        0xffffffff
+      ),
+      storage | GPUBufferUsage.COPY_SRC
     );
     this.lightCacheBuffer = device.createBuffer({
       label: "Gaussian light cache",
@@ -386,5 +398,6 @@ export class GaussianScene {
     this.indexBuffer.destroy();
     this.lightCacheBuffer.destroy();
     this.cellBoundBuffer.destroy();
+    this.cellBitsBuffer.destroy();
   }
 }

@@ -11,6 +11,7 @@ import { FreeOrbitCameraController } from "@/renderer/cameraControllers/freeOrbi
 import { Accumulator } from "./accumulator";
 import { GaussianSplatPass } from "@/renderer/gaussian/gaussianSplatPass";
 import { BloomComposite } from "@/renderer/gaussian/bloomComposite";
+import { GaussianCellVisibility } from "@/renderer/gaussian/gaussianCellVisibility";
 
 
 // status line and canvas of viewer.html, "!" = it exists, "as" = it is a canvas
@@ -93,6 +94,8 @@ async function main()
     let orbit: FreeOrbitCameraController | undefined;
     let loading = false; // true while a scene loads: tick() draws nothing
     let classified = false; // splats: classify() done for the current pass and transfer functions
+    let visibility: GaussianCellVisibility | undefined; // A3: visibility bits per cell of the scene
+    let bitsDirty = true; // the bits must be computed again (new scene, new ramps, measure mode)
     async function loadScene() {
     loading = true;
     // the frame in flight still reads the old buffers: let the gpu finish before destroying them
@@ -112,6 +115,10 @@ async function main()
     // it starts from the camera applyCommon just set (whole) and moves h.camera, which the pass reads every frame
     // (the 3 is a start radius that the controller replaces with the real camera distance)
     orbit = new FreeOrbitCameraController(h.camera, canvas, 3);
+    // A3: visibility bits of this scene, computed in the next frame and again when the ramps change
+    visibility?.destroy();
+    visibility = new GaussianCellVisibility({ device: h.device, camera: h.camera, ...h.managers, renderingParameters: h.renderingParameters, extParameters: h.extParameters, scene: h.scene! });
+    bitsDirty = true;
     await makePass();
     }
     // the pass of the current variant, its average and the copy to the canvas (the variant menu calls only this: scene and camera stay)
@@ -174,13 +181,15 @@ async function main()
   const halfClock = h.canTime ? new PassClock(h.device, "marched pass, half res", MEDIAN_FRAMES, where) : undefined;
   // bloom: the two blur passes (the addition onto the image is one more full-screen triangle, not timed)
   const bloomClock = h.canTime ? new PassClock(h.device, "bloom", MEDIAN_FRAMES, where) : undefined;
+  // A3: the update of the visibility bits (one compute pass, only after loading or a ramp change)
+  const bitsClock = h.canTime ? new PassClock(h.device, "cell bits", MEDIAN_FRAMES, where) : undefined;
   // splats: classify, light and draw on the gpu, the depth sort on the cpu
   const classifyClock = h.canTime ? new PassClock(h.device, "classify", MEDIAN_FRAMES, where) : undefined;
   const splatLightClock = h.canTime ? new PassClock(h.device, "splat light", MEDIAN_FRAMES, where) : undefined;
   const sortClock = h.canTime ? new PassClock(h.device, "sort", MEDIAN_FRAMES, where, "cpu") : undefined;
   const drawClock = h.canTime ? new PassClock(h.device, "draw", MEDIAN_FRAMES, where) : undefined;
   const splatClocks = [classifyClock, splatLightClock, sortClock, drawClock].filter((c) => c !== undefined);
-  const clocks = [lightClock, halfClock, bloomClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
+  const clocks = [lightClock, halfClock, bloomClock, bitsClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
   const samples: number[] = []; // last MEDIAN_FRAMES pass times in ms
   let timedFrames = 0; // all timed frames so far, the first one included
   let frames = 0; // all drawn frames
@@ -250,6 +259,15 @@ async function main()
     seed++;
     h.extParameters.set({ frameSeed: seed });
 
+    // A3: visibility bits per cell, after loading or a ramp change (in measure mode every frame, to time them)
+    const vis = bitsDirty ? visibility : undefined;
+    const bitsTimed = vis !== undefined && bitsClock !== undefined && bitsClock.ready;
+    vis?.update(encoder, bitsTimed ? bitsClock.timer : undefined);
+    if (bitsTimed) bitsClock.timer.resolve(encoder);
+    const report = vis !== undefined && !measure; // diagnostic once per change: % of cells whose bits are 0
+    const reportLabel = `${preset.scene}, ramps ${rampSet}`;
+    bitsDirty = false;
+
     // GC: refill the light cache (occlusion and shadow per gaussian) at the first frame of every new average,
     // i.e. when the camera moved or the look or the scene changed; while the camera rests it stays as it is (guide, A1 table)
     const refill = variant === "GC" && accum.count === 0;
@@ -296,6 +314,10 @@ async function main()
     if (timed) timer.read().then(record).catch(() => {});
     if (lightTimed) lightClock.read();
     if (halfTimed) halfClock.read();
+    if (bitsTimed) bitsClock.read();
+    if (report) {
+      vis.stats().then((st) => st && console.log(`viewer: ${reportLabel}, cell bits: visible = 0 in ${st.hiddenOccupied}% of the occupied cells (${st.hiddenAll}% of all), not empty = 0 in ${st.emptyOccupied}% of the occupied cells (${st.emptyAll}% of all); occupied ${st.occupied}% of all`)).catch(() => {});
+    }
     if (bloomTimed) bloomClock.read();
     for (const c of splatTimed) c.read();
 
@@ -314,6 +336,7 @@ async function main()
     if (measure) {
       dirty = true; // as if the camera moved: new frame, light cache (GC) again
       classified = false; // splats classify again too
+      bitsDirty = true; // and the visibility bits
       lastMove = performance.now(); // and it counts as moving (half resolution if the moving menu says so)
     }
     // still moving: the camera changed less than MOVE_SETTLE_MS ago (a short pause in a drag is not a stop)
@@ -370,6 +393,7 @@ async function main()
     timedFrames = 0;
     clocks.forEach((c) => c.reset());
     classified = false; // splats classify again (guide, A1 table: transfer function change)
+    bitsDirty = true; // A3: the visibility bits depend on the ramps
     dirty = true; // new image: new average (and GC fills its cache)
   });
   // measure: every frame redraws and redoes every stage (light cache, classify) without moving the camera,
