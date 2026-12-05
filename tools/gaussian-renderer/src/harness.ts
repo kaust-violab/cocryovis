@@ -31,6 +31,7 @@ import { GaussianSplatPass } from "@/renderer/gaussian/gaussianSplatPass";
 import { BloomComposite, type BloomSettings } from "@/renderer/gaussian/bloomComposite";
 import type { Framebuffer } from "@/renderer/core/framebuffer";
 import { checkCellBounds } from "@/renderer/gaussian/gaussianCellBounds";
+import { GaussianCellVisibility } from "@/renderer/gaussian/gaussianCellVisibility";
 
 export interface CameraConfig {
   position: [number, number, number];
@@ -61,6 +62,8 @@ export interface RenderConfig {
   refitSamples?: number;
   /** Adds the bloom post-process (true for the defaults). */
   bloom?: boolean | Partial<BloomSettings>;
+    /** Task A3: skip what the transfer functions hide (default true); false = every cell visible. */
+  skipping?: boolean;
   width: number;
   height: number;
   camera: CameraConfig;
@@ -112,6 +115,8 @@ export class Harness {
   tfLut!: TransferFunctionLut;
   extParameters!: ExtParametersBuffer;
   scene: GaussianScene | undefined;
+  /** Task A3: visibility bits of the scene's cells, made when the scene is loaded. */
+  visibility: GaussianCellVisibility | undefined;
 
   volumeSampler!: GPUSampler;
   volume: CachedTexture | undefined;
@@ -235,6 +240,15 @@ export class Harness {
     // A3: the field bounds per cell, and a check that the field never exceeds them (violations must be 0)
     const { packed, grid, cellBounds } = this.scene;
     const boundCheck = checkCellBounds(packed, grid, cellBounds.data);
+    this.visibility?.destroy();
+    this.visibility = new GaussianCellVisibility({
+      device: this.device,
+      camera: this.camera,
+      ...this.managers,
+      renderingParameters: this.renderingParameters,
+      extParameters: this.extParameters,
+      scene: this.scene,
+    });
     console.log(`harness: cell bounds of ${headerUrl}: ${Math.round(cellBounds.ms)} ms, ${JSON.stringify(boundCheck)}`);
     return {
       count: this.scene.count,
@@ -246,6 +260,12 @@ export class Harness {
       cellBoundsMs: cellBounds.ms,
       boundCheck,
     };
+  }
+
+  /** Task A3: visibility bits from the transfer functions just set, or every cell visible with skipping false. */
+  private updateBits(encoder: GPUCommandEncoder, config: RenderConfig) {
+    if (config.skipping === false) this.visibility?.disable();
+    else this.visibility?.update(encoder);
   }
 
   get managers() { //for viewer, small box with the only things that the pass uses
@@ -382,6 +402,7 @@ export class Harness {
         field: kind === "gaussian" ? { kind, scene: this.scene! } : { kind: "voxel" },
       });
       const encoder = this.device.createCommandEncoder();
+      this.updateBits(encoder, config);
       if (config.lighting === "cached") pass.updateLightCache(encoder);
       pass.render(encoder, clear);
       this.device.queue.submit([encoder.finish()]);
@@ -404,6 +425,7 @@ export class Harness {
       });
       const tClassify = performance.now();
       let encoder = this.device.createCommandEncoder();
+      this.updateBits(encoder, config);
       pass.classify(encoder);
       this.device.queue.submit([encoder.finish()]);
       await this.device.queue.onSubmittedWorkDone();

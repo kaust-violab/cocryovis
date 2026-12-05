@@ -7,6 +7,11 @@ fn fieldAt(pos: vec3<f32>) -> vec4<f32> {
 	return textureSampleLevel(volume0, s, pos, 0.0);
 }
 
+// The voxel field has no visibility bits (task A3): every sample is summed.
+fn fieldVisibleAt(pos: vec3<f32>) -> bool {
+	return true;
+}
+
 // The voxel field has no per-primitive lighting cache.
 fn cachedLightAt(pos: vec3<f32>) -> vec2<f32> {
 	return vec2<f32>(0.0, 0.0);

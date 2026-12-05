@@ -124,6 +124,19 @@ export class GaussianCellVisibility {
   }
 
   /**
+   * Every cell visible: the bits hide nothing, as without task A3 (for
+   * comparisons with skipping off). The next update() computes them again.
+   */
+  disable() {
+    const words = new Uint32Array(this.scene.cellBitsBuffer.size / 4);
+    this.device.queue.writeBuffer(
+      this.scene.cellBitsBuffer,
+      0,
+      words.fill(0xffffffff)
+    );
+  }
+
+  /**
    * Diagnostic: reads the bits back and counts the cells whose bits are 0.
    * Call after the update was submitted. Undefined while a read is running.
    */

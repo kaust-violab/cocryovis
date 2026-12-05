@@ -90,8 +90,13 @@ fn main(input: FragmentInput) -> FragmentOutput {
 			continue;
 		}
 
+		// task A3: a cell whose "visible" bit is 0 cannot pass the influence test below,
+		// so its field is not summed (the voxel field has no bits: always visible)
+		let cellVisible = fieldVisibleAt(isec1);
 		var masks = vec4<f32>(0.0);
-		masks = dataRead(isec1);
+		if (cellVisible) {
+			masks = dataRead(isec1);
+		}
 
 		// ======================== SAMPLE ANNOTATION VOLUME ========================
 		var annotationColor = vec4<f32>(0, 0, 0, 0);
@@ -110,6 +115,11 @@ fn main(input: FragmentInput) -> FragmentOutput {
 			var projPos = camera.proj * camera.view * vec4<f32>(isec0.xyz, 1.0);
 			output.frag_depth = projPos.z / projPos.w;
 			firstHit = false;
+		}
+
+		// task A3: the same outcome as the influence test below, without the sums
+		if (!cellVisible) {
+			continue;
 		}
 
 		// voxels with low influence are skipped

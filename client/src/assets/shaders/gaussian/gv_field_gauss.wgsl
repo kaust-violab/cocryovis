@@ -42,6 +42,19 @@ fn gaussCellAt(pos: vec3<f32>) -> vec2<u32> {
 	return gaussGridCells[c.x + gaussGrid.dims.x * (c.y + gaussGrid.dims.y * c.z)];
 }
 
+// Task A3: two visibility bits per cell, 16 cells per u32 (gv_cell_visibility.comp.wgsl)
+@group(1) @binding(7)
+var<storage, read> gaussCellBits: array<u32>;
+
+// Bit 0 of the cell around pos: false only if no ray sample in the cell can pass the
+// influence test of gv_march.fs.wgsl with the current transfer functions.
+fn fieldVisibleAt(pos: vec3<f32>) -> bool {
+	let dims = vec3<f32>(gaussGrid.dims);
+	let c = vec3<u32>(clamp(pos * dims, vec3<f32>(0.0), dims - 1.0));
+	let i = c.x + gaussGrid.dims.x * (c.y + gaussGrid.dims.y * c.z);
+	return ((gaussCellBits[i >> 4u] >> ((i & 15u) * 2u)) & 1u) != 0u;
+}
+
 fn gaussKernel(mean: vec3<f32>, ic0: vec4<f32>, ic1: vec4<f32>, pos: vec3<f32>) -> f32 {
 	let d = pos - mean;
 	let q = d.x * (ic0.x * d.x + 2.0 * (ic0.y * d.y + ic0.z * d.z))

@@ -11,8 +11,6 @@ import { FreeOrbitCameraController } from "@/renderer/cameraControllers/freeOrbi
 import { Accumulator } from "./accumulator";
 import { GaussianSplatPass } from "@/renderer/gaussian/gaussianSplatPass";
 import { BloomComposite } from "@/renderer/gaussian/bloomComposite";
-import { GaussianCellVisibility } from "@/renderer/gaussian/gaussianCellVisibility";
-
 
 // status line and canvas of viewer.html, "!" = it exists, "as" = it is a canvas
 const info = document.getElementById("info")!;
@@ -94,7 +92,6 @@ async function main()
     let orbit: FreeOrbitCameraController | undefined;
     let loading = false; // true while a scene loads: tick() draws nothing
     let classified = false; // splats: classify() done for the current pass and transfer functions
-    let visibility: GaussianCellVisibility | undefined; // A3: visibility bits per cell of the scene
     let bitsDirty = true; // the bits must be computed again (new scene, new ramps, measure mode)
     async function loadScene() {
     loading = true;
@@ -115,9 +112,7 @@ async function main()
     // it starts from the camera applyCommon just set (whole) and moves h.camera, which the pass reads every frame
     // (the 3 is a start radius that the controller replaces with the real camera distance)
     orbit = new FreeOrbitCameraController(h.camera, canvas, 3);
-    // A3: visibility bits of this scene, computed in the next frame and again when the ramps change
-    visibility?.destroy();
-    visibility = new GaussianCellVisibility({ device: h.device, camera: h.camera, ...h.managers, renderingParameters: h.renderingParameters, extParameters: h.extParameters, scene: h.scene! });
+    // A3: the visibility bits of this scene (made by h.loadGaussians) are computed in the next frame
     bitsDirty = true;
     await makePass();
     }
@@ -175,7 +170,7 @@ async function main()
   // gpu stopwatch for the marched pass, only if the device has timestamp-query
   const timer = h.canTime ? new GpuTimer(h.device) : undefined;
   // stopwatches of the other passes, each writes its own median line in the terminal: light cache (GC)
-  const where = () => `${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}`;
+  const where = () => `${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, skipping ${skipping ? "on" : "off"}`;
   const lightClock = h.canTime ? new PassClock(h.device, "light cache", MEDIAN_FRAMES, where) : undefined;
   // marched pass at half resolution, while the camera moves (the full-resolution one keeps its own code below)
   const halfClock = h.canTime ? new PassClock(h.device, "marched pass, half res", MEDIAN_FRAMES, where) : undefined;
@@ -198,6 +193,7 @@ async function main()
   let measure = false; // measure menu: redraw every frame as if the camera moved
   let moveRes: "half" | "full" = "half"; // moving menu: resolution of the marched pass while the camera moves
   let useBloom = false; // bloom menu
+  let skipping = true; // skipping menu (A3): skip the cells the ramps hide
   let lastMove = 0; // time of the last camera change (performance.now, ms)
   h.camera.observable.observe(() => {
     dirty = true;
@@ -219,7 +215,7 @@ async function main()
     if (samples.length > MEDIAN_FRAMES) samples.shift(); // keep only the newest ones
     // every MEDIAN_FRAMES timed frames, one line in the terminal to copy the number
     if (timedFrames % MEDIAN_FRAMES === 1) {
-      console.log(`viewer: ${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length} frames)`);
+      console.log(`viewer: ${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, skipping ${skipping ? "on" : "off"}, marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length} frames)`);
     }
   }
 
@@ -259,8 +255,9 @@ async function main()
     seed++;
     h.extParameters.set({ frameSeed: seed });
 
-    // A3: visibility bits per cell, after loading or a ramp change (in measure mode every frame, to time them)
-    const vis = bitsDirty ? visibility : undefined;
+    // A3: visibility bits per cell, after loading or a ramp change (in measure mode every frame, to time them);
+    // with skipping off they stay "all visible"
+    const vis = bitsDirty && skipping ? h.visibility : undefined;
     const bitsTimed = vis !== undefined && bitsClock !== undefined && bitsClock.ready;
     vis?.update(encoder, bitsTimed ? bitsClock.timer : undefined);
     if (bitsTimed) bitsClock.timer.resolve(encoder);
@@ -414,6 +411,16 @@ async function main()
     useBloom = value === "on";
     bloomClock?.reset();
     dirty = true;
+  });
+  // skipping (A3): off = every cell counts as visible, to compare times at the same camera; the image must not change
+  addSelect(panel, "skipping", [{ value: "on", label: "on" }, { value: "off", label: "off" }], "on", (value) => {
+    skipping = value === "on";
+    if (skipping) bitsDirty = true;
+    else h.visibility?.disable();
+    samples.length = 0; // the other setting costs differently
+    timedFrames = 0;
+    clocks.forEach((c) => c.reset());
+    dirty = true; // draw again with the new setting
   });
   // field: gaussians always; voxels only where this scene has them (greyed out otherwise)
   const hasField = (f: string) => f === "gaussian" || (f === "data" && !!preset.dataVolume) || (f === "fit" && !!preset.voxels);

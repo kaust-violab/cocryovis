@@ -73,6 +73,7 @@ function group1Layout(): GPUBindGroupLayoutDescriptor {
       { binding: 2, visibility, buffer: { type: "read-only-storage" } },
       { binding: 3, visibility, buffer: { type: "read-only-storage" } },
       { binding: 4, visibility, buffer: { type: "read-only-storage" } },
+      { binding: 7, visibility, buffer: { type: "read-only-storage" } },
     ],
   };
 }
@@ -224,6 +225,7 @@ export class GaussianVolumePass {
         { binding: 2, resource: { buffer: scene.cellBuffer } },
         { binding: 3, resource: { buffer: scene.indexBuffer } },
         { binding: 4, resource: { buffer: scene.lightCacheBuffer } },
+        { binding: 7, resource: { buffer: scene.cellBitsBuffer } },
       ],
     });
   }
