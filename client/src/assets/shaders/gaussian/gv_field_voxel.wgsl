@@ -12,6 +12,10 @@ fn fieldVisibleAt(pos: vec3<f32>) -> bool {
 	return true;
 }
 
+fn fieldNotEmptyAt(pos: vec3<f32>) -> bool {
+	return true;
+}
+
 // The voxel field has no per-primitive lighting cache.
 fn cachedLightAt(pos: vec3<f32>) -> vec2<f32> {
 	return vec2<f32>(0.0, 0.0);

@@ -46,13 +46,24 @@ fn gaussCellAt(pos: vec3<f32>) -> vec2<u32> {
 @group(1) @binding(7)
 var<storage, read> gaussCellBits: array<u32>;
 
-// Bit 0 of the cell around pos: false only if no ray sample in the cell can pass the
-// influence test of gv_march.fs.wgsl with the current transfer functions.
-fn fieldVisibleAt(pos: vec3<f32>) -> bool {
+// The two bits of the cell around pos: bit 0 "visible", bit 1 "not empty".
+fn gaussCellBitsAt(pos: vec3<f32>) -> u32 {
 	let dims = vec3<f32>(gaussGrid.dims);
 	let c = vec3<u32>(clamp(pos * dims, vec3<f32>(0.0), dims - 1.0));
 	let i = c.x + gaussGrid.dims.x * (c.y + gaussGrid.dims.y * c.z);
-	return ((gaussCellBits[i >> 4u] >> ((i & 15u) * 2u)) & 1u) != 0u;
+	return (gaussCellBits[i >> 4u] >> ((i & 15u) * 2u)) & 3u;
+}
+
+// Bit 0 of the cell around pos: false only if no ray sample in the cell can pass the
+// influence test of gv_march.fs.wgsl with the current transfer functions.
+fn fieldVisibleAt(pos: vec3<f32>) -> bool {
+	return (gaussCellBitsAt(pos) & 1u) != 0u;
+}
+
+// Bit 1 of the cell around pos: false only if occluderAt() of gv_lighting.wgsl
+// returns 0 everywhere in the cell with the current transfer functions.
+fn fieldNotEmptyAt(pos: vec3<f32>) -> bool {
+	return (gaussCellBitsAt(pos) & 2u) != 0u;
 }
 
 fn gaussKernel(mean: vec3<f32>, ic0: vec4<f32>, ic1: vec4<f32>, pos: vec3<f32>) -> f32 {

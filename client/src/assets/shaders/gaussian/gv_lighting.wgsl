@@ -115,6 +115,11 @@ fn occluderAt(pos: vec3<f32>) -> f32 {
 	if (!insideUnitCube(pos)) {
 		return 0.0;
 	}
+	// task A3: "not empty" bit 0 = the strongest class opacity or the raw value is 0
+	// in the whole cell, so the product below is 0 too; skip the sums
+	if (!fieldNotEmptyAt(pos)) {
+		return 0.0;
+	}
 	let rawVolumeChannel = volumeParameters.rawVolumeChannel;
 	let numChannels = volumeParameters.numChannels;
 	let m = dataRead(pos);

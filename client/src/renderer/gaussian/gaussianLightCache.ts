@@ -83,6 +83,7 @@ export class GaussianLightCache {
         { binding: 2, visibility: c, buffer: { type: "read-only-storage" } },
         { binding: 3, visibility: c, buffer: { type: "read-only-storage" } },
         { binding: 4, visibility: c, buffer: { type: "storage" } },
+        { binding: 7, visibility: c, buffer: { type: "read-only-storage" } },
       ],
     });
     const scene = inputs.scene;
@@ -94,6 +95,7 @@ export class GaussianLightCache {
         { binding: 2, resource: { buffer: scene.cellBuffer } },
         { binding: 3, resource: { buffer: scene.indexBuffer } },
         { binding: 4, resource: { buffer: scene.lightCacheBuffer } },
+        { binding: 7, resource: { buffer: scene.cellBitsBuffer } },
       ],
     });
     this.pipeline = device.createComputePipeline({

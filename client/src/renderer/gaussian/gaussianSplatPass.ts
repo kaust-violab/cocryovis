@@ -281,6 +281,7 @@ export class GaussianSplatPass {
         { binding: 3, visibility: c, buffer: { type: "read-only-storage" } },
         { binding: 5, visibility: c, buffer: { type: "read-only-storage" } },
         { binding: 6, visibility: c, buffer: { type: "storage" } },
+        { binding: 7, visibility: c, buffer: { type: "read-only-storage" } },
       ],
     });
     this.lightSceneBindGroup = device.createBindGroup({
@@ -292,6 +293,7 @@ export class GaussianSplatPass {
         { binding: 3, resource: { buffer: scene.indexBuffer } },
         { binding: 5, resource: { buffer: this.geometryBuffer } },
         { binding: 6, resource: { buffer: this.splatAttrBuffer } },
+        { binding: 7, resource: { buffer: scene.cellBitsBuffer } },
       ],
     });
     this.lightPipeline = device.createComputePipeline({
