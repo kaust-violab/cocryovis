@@ -170,7 +170,7 @@ async function main()
   // gpu stopwatch for the marched pass, only if the device has timestamp-query
   const timer = h.canTime ? new GpuTimer(h.device) : undefined;
   // stopwatches of the other passes, each writes its own median line in the terminal: light cache (GC)
-  const where = () => `${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, skipping ${skipping ? "on" : "off"}`;
+  const where = () => `${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, skipping ${alternate ? "a/b" : skipping ? "on" : "off"}`;
   const lightClock = h.canTime ? new PassClock(h.device, "light cache", MEDIAN_FRAMES, where) : undefined;
   // marched pass at half resolution, while the camera moves (the full-resolution one keeps its own code below)
   const halfClock = h.canTime ? new PassClock(h.device, "marched pass, half res", MEDIAN_FRAMES, where) : undefined;
@@ -178,13 +178,17 @@ async function main()
   const bloomClock = h.canTime ? new PassClock(h.device, "bloom", MEDIAN_FRAMES, where) : undefined;
   // A3: the update of the visibility bits (one compute pass, only after loading or a ramp change)
   const bitsClock = h.canTime ? new PassClock(h.device, "cell bits", MEDIAN_FRAMES, where) : undefined;
+  // A3, a/b (skipping menu): the marched pass with skipping off and on, frame by frame, each with its own stopwatch,
+  // so both medians come from the same minutes and the same gpu temperature
+  const abOffClock = h.canTime ? new PassClock(h.device, "marched pass, skipping off", MEDIAN_FRAMES, where) : undefined;
+  const abOnClock = h.canTime ? new PassClock(h.device, "marched pass, skipping on", MEDIAN_FRAMES, where) : undefined;
   // splats: classify, light and draw on the gpu, the depth sort on the cpu
   const classifyClock = h.canTime ? new PassClock(h.device, "classify", MEDIAN_FRAMES, where) : undefined;
   const splatLightClock = h.canTime ? new PassClock(h.device, "splat light", MEDIAN_FRAMES, where) : undefined;
   const sortClock = h.canTime ? new PassClock(h.device, "sort", MEDIAN_FRAMES, where, "cpu") : undefined;
   const drawClock = h.canTime ? new PassClock(h.device, "draw", MEDIAN_FRAMES, where) : undefined;
   const splatClocks = [classifyClock, splatLightClock, sortClock, drawClock].filter((c) => c !== undefined);
-  const clocks = [lightClock, halfClock, bloomClock, bitsClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
+  const clocks = [lightClock, halfClock, bloomClock, bitsClock, abOffClock, abOnClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
   const samples: number[] = []; // last MEDIAN_FRAMES pass times in ms
   let timedFrames = 0; // all timed frames so far, the first one included
   let frames = 0; // all drawn frames
@@ -194,6 +198,8 @@ async function main()
   let moveRes: "half" | "full" = "half"; // moving menu: resolution of the marched pass while the camera moves
   let useBloom = false; // bloom menu
   let skipping = true; // skipping menu (A3): skip the cells the ramps hide
+  let alternate = false; // skipping menu "a/b": skipping takes turns off and on, frame by frame
+  let abFrames = 0; // frames drawn in a/b, for the terminal line with both medians
   let lastMove = 0; // time of the last camera change (performance.now, ms)
   h.camera.observable.observe(() => {
     dirty = true;
@@ -255,13 +261,19 @@ async function main()
     seed++;
     h.extParameters.set({ frameSeed: seed });
 
+    // A3, a/b: this frame takes the other setting (off: every bit 1, written before this frame runs; on: the bits again)
+    if (alternate) {
+      skipping = !skipping;
+      if (skipping) bitsDirty = true;
+      else h.visibility?.disable();
+    }
     // A3: visibility bits per cell, after loading or a ramp change (in measure mode every frame, to time them);
     // with skipping off they stay "all visible"
     const vis = bitsDirty && skipping ? h.visibility : undefined;
     const bitsTimed = vis !== undefined && bitsClock !== undefined && bitsClock.ready;
     vis?.update(encoder, bitsTimed ? bitsClock.timer : undefined);
     if (bitsTimed) bitsClock.timer.resolve(encoder);
-    const report = vis !== undefined && !measure; // diagnostic once per change: % of cells whose bits are 0
+    const report = vis !== undefined && !measure && !alternate; // diagnostic once per change: % of cells whose bits are 0
     const reportLabel = `${preset.scene}, ramps ${rampSet}`;
     bitsDirty = false;
 
@@ -272,13 +284,17 @@ async function main()
     if (refill) pass.updateLightCache(encoder, lightTimed ? lightClock.timer : undefined);
     if (lightTimed) lightClock.timer.resolve(encoder);
 
+    // a/b: the full-size marched frame goes to the stopwatch of this frame's setting
+    const abClock = alternate ? (skipping ? abOnClock : abOffClock) : undefined;
+    const abTimed = !splats && !low && abClock !== undefined && abClock.ready;
     // time this frame only if the stopwatch is free (its read buffer is not busy)
-    const timed = !splats && !low && timer !== undefined && timer.ready;
+    const timed = !alternate && !splats && !low && timer !== undefined && timer.ready;
     const halfTimed = low && halfClock !== undefined && halfClock.ready; // half-size frames have their own stopwatch
     // splats (GSr, GSp) draw with their own stopwatches, the marched pass (GM, GC) with this one
     const splatTimed = splats ? drawSplats(encoder, splats) : [];
-    if (!splats) pass.render(encoder, [0, 0, 0, 1], timed ? timer : halfTimed ? halfClock.timer : undefined);
+    if (!splats) pass.render(encoder, [0, 0, 0, 1], timed ? timer : abTimed ? abClock.timer : halfTimed ? halfClock.timer : undefined);
     if (timed) timer.resolve(encoder); // copy the two timestamps to the read buffer
+    if (abTimed) abClock.timer.resolve(encoder);
     if (halfTimed) halfClock.timer.resolve(encoder);
     // add this frame to the average (weight 1/n); not while moving
     if (!low) accum.add(encoder);
@@ -309,6 +325,15 @@ async function main()
 
     // the gpu time arrives later, when the gpu has finished this frame
     if (timed) timer.read().then(record).catch(() => {});
+    if (abTimed) abClock.read();
+    // a/b: every 2 x MEDIAN_FRAMES frames, one terminal line with both medians and their ratio
+    if (alternate && ++abFrames % (2 * MEDIAN_FRAMES) === 0) {
+      const off = abOffClock?.ms;
+      const on = abOnClock?.ms;
+      if (off !== undefined && on !== undefined) {
+        console.log(`viewer: ${where()}, a/b marched pass: off ${off.toFixed(2)} ms, on ${on.toFixed(2)} ms, on/off ${(on / off).toFixed(3)} (${((on / off - 1) * 100).toFixed(1)} %)`);
+      }
+    }
     if (lightTimed) lightClock.read();
     if (halfTimed) halfClock.read();
     if (bitsTimed) bitsClock.read();
@@ -319,7 +344,9 @@ async function main()
     for (const c of splatTimed) c.read();
 
     frames++;
-    const time = splats ? splatClocks.map((c) => c.text).join(", ") : samples.length
+    const time = splats ? splatClocks.map((c) => c.text).join(", ") : alternate && abOffClock && abOnClock
+      ? `${abOffClock.text}, ${abOnClock.text}`
+      : samples.length
       ? `marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length})`
       : timer ? "measuring…" : "no gpu timer (timestamp-query missing)";
     const light = variant === "GC" && lightClock ? `, ${lightClock.text}` : "";
@@ -412,9 +439,12 @@ async function main()
     bloomClock?.reset();
     dirty = true;
   });
-  // skipping (A3): off = every cell counts as visible, to compare times at the same camera; the image must not change
-  addSelect(panel, "skipping", [{ value: "on", label: "on" }, { value: "off", label: "off" }], "on", (value) => {
-    skipping = value === "on";
+  // skipping (A3): off = every cell counts as visible, to compare times at the same camera; the image must not change.
+  // a/b = off and on take turns frame by frame (with measure on and moving full): two medians from the same minutes
+  addSelect(panel, "skipping", [{ value: "on", label: "on" }, { value: "off", label: "off" }, { value: "ab", label: "a/b: off and on in turns" }], "on", (value) => {
+    alternate = value === "ab";
+    skipping = value !== "off";
+    abFrames = 0;
     if (skipping) bitsDirty = true;
     else h.visibility?.disable();
     samples.length = 0; // the other setting costs differently

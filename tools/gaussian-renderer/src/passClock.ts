@@ -57,4 +57,9 @@ export class PassClock {
       ? `${this.name} ${median(this.samples).toFixed(2)} ms (${this.clock}, median of ${this.samples.length})`
       : `${this.name} measuring…`;
   }
+
+    // the median in ms, undefined before the first time counts (the viewer's a/b line divides two of them)
+  get ms() {
+    return this.samples.length ? median(this.samples) : undefined;
+  }
 }
