@@ -182,13 +182,22 @@ async function main()
   // so both medians come from the same minutes and the same gpu temperature
   const abOffClock = h.canTime ? new PassClock(h.device, "marched pass, skipping off", MEDIAN_FRAMES, where) : undefined;
   const abOnClock = h.canTime ? new PassClock(h.device, "marched pass, skipping on", MEDIAN_FRAMES, where) : undefined;
+  // the same for the light cache (GC) and the splat light, where occluderAt skips the empty cells (A3, block 5)
+  const abLightOffClock = h.canTime ? new PassClock(h.device, "light cache, skipping off", MEDIAN_FRAMES, where) : undefined;
+  const abLightOnClock = h.canTime ? new PassClock(h.device, "light cache, skipping on", MEDIAN_FRAMES, where) : undefined;
+  const abSplatLightOffClock = h.canTime ? new PassClock(h.device, "splat light, skipping off", MEDIAN_FRAMES, where) : undefined;
+  const abSplatLightOnClock = h.canTime ? new PassClock(h.device, "splat light, skipping on", MEDIAN_FRAMES, where) : undefined;
+  // a/b pairs for the terminal lines: stage name, stopwatch with skipping off, stopwatch with skipping on
+  const abPairs = [["marched pass", abOffClock, abOnClock], ["light cache", abLightOffClock, abLightOnClock], ["splat light", abSplatLightOffClock, abSplatLightOnClock]] as const;
+  // the stopwatch of a stage for this frame: in a/b the one of this frame's setting, otherwise the usual one
+  const pick = (usual: PassClock | undefined, off: PassClock | undefined, on: PassClock | undefined) => (alternate ? (skipping ? on : off) : usual);
   // splats: classify, light and draw on the gpu, the depth sort on the cpu
   const classifyClock = h.canTime ? new PassClock(h.device, "classify", MEDIAN_FRAMES, where) : undefined;
   const splatLightClock = h.canTime ? new PassClock(h.device, "splat light", MEDIAN_FRAMES, where) : undefined;
   const sortClock = h.canTime ? new PassClock(h.device, "sort", MEDIAN_FRAMES, where, "cpu") : undefined;
   const drawClock = h.canTime ? new PassClock(h.device, "draw", MEDIAN_FRAMES, where) : undefined;
   const splatClocks = [classifyClock, splatLightClock, sortClock, drawClock].filter((c) => c !== undefined);
-  const clocks = [lightClock, halfClock, bloomClock, bitsClock, abOffClock, abOnClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
+  const clocks = [lightClock, halfClock, bloomClock, bitsClock, abOffClock, abOnClock, abLightOffClock, abLightOnClock, abSplatLightOffClock, abSplatLightOnClock, ...splatClocks].filter((c) => c !== undefined); // all of them, to reset them together
   const samples: number[] = []; // last MEDIAN_FRAMES pass times in ms
   let timedFrames = 0; // all timed frames so far, the first one included
   let frames = 0; // all drawn frames
@@ -240,7 +249,7 @@ async function main()
     };
     if (!classified) stage(classifyClock, (t) => s.classify(encoder, t)); // re-fit every gaussian to the classified field
     classified = true;
-    stage(splatLightClock, (t) => s.light(encoder, t)); // occlusion and shadow per splat (follows the camera)
+    stage(pick(splatLightClock, abSplatLightOffClock, abSplatLightOnClock), (t) => s.light(encoder, t)); // occlusion and shadow per splat (follows the camera)
     const t0 = performance.now();
     s.sort(); // depth order of the gaussians, nearest first, on the cpu
     sortClock?.add(performance.now() - t0);
@@ -280,9 +289,10 @@ async function main()
     // GC: refill the light cache (occlusion and shadow per gaussian) at the first frame of every new average,
     // i.e. when the camera moved or the look or the scene changed; while the camera rests it stays as it is (guide, A1 table)
     const refill = variant === "GC" && accum.count === 0;
-    const lightTimed = refill && lightClock !== undefined && lightClock.ready;
-    if (refill) pass.updateLightCache(encoder, lightTimed ? lightClock.timer : undefined);
-    if (lightTimed) lightClock.timer.resolve(encoder);
+    const lightNow = pick(lightClock, abLightOffClock, abLightOnClock); // a/b: the stopwatch of this frame's setting
+    const lightTimed = refill && lightNow !== undefined && lightNow.ready;
+    if (refill) pass.updateLightCache(encoder, lightTimed ? lightNow.timer : undefined);
+    if (lightTimed) lightNow.timer.resolve(encoder);
 
     // a/b: the full-size marched frame goes to the stopwatch of this frame's setting
     const abClock = alternate ? (skipping ? abOnClock : abOffClock) : undefined;
@@ -326,15 +336,17 @@ async function main()
     // the gpu time arrives later, when the gpu has finished this frame
     if (timed) timer.read().then(record).catch(() => {});
     if (abTimed) abClock.read();
-    // a/b: every 2 x MEDIAN_FRAMES frames, one terminal line with both medians and their ratio
+    // a/b: every 2 x MEDIAN_FRAMES frames, one terminal line per timed stage with both medians and their ratio
     if (alternate && ++abFrames % (2 * MEDIAN_FRAMES) === 0) {
-      const off = abOffClock?.ms;
-      const on = abOnClock?.ms;
-      if (off !== undefined && on !== undefined) {
-        console.log(`viewer: ${where()}, a/b marched pass: off ${off.toFixed(2)} ms, on ${on.toFixed(2)} ms, on/off ${(on / off).toFixed(3)} (${((on / off - 1) * 100).toFixed(1)} %)`);
+      for (const [stageName, offClock, onClock] of abPairs) {
+        const off = offClock?.ms;
+        const on = onClock?.ms;
+        if (off !== undefined && on !== undefined) {
+          console.log(`viewer: ${where()}, a/b ${stageName}: off ${off.toFixed(2)} ms, on ${on.toFixed(2)} ms, on/off ${(on / off).toFixed(3)} (${((on / off - 1) * 100).toFixed(1)} %)`);
+        }
       }
     }
-    if (lightTimed) lightClock.read();
+    if (lightTimed) lightNow.read();
     if (halfTimed) halfClock.read();
     if (bitsTimed) bitsClock.read();
     if (report) {
@@ -344,12 +356,15 @@ async function main()
     for (const c of splatTimed) c.read();
 
     frames++;
-    const time = splats ? splatClocks.map((c) => c.text).join(", ") : alternate && abOffClock && abOnClock
+    // splats: in a/b the splat light shows its two stopwatches
+    const splatText = (alternate ? [classifyClock, abSplatLightOffClock, abSplatLightOnClock, sortClock, drawClock] : splatClocks).filter((c) => c !== undefined).map((c) => c.text).join(", ");
+    const time = splats ? splatText : alternate && abOffClock && abOnClock
       ? `${abOffClock.text}, ${abOnClock.text}`
       : samples.length
       ? `marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length})`
       : timer ? "measuring…" : "no gpu timer (timestamp-query missing)";
-    const light = variant === "GC" && lightClock ? `, ${lightClock.text}` : "";
+    const lightText = alternate && abLightOffClock && abLightOnClock ? `${abLightOffClock.text}, ${abLightOnClock.text}` : lightClock?.text;
+    const light = variant === "GC" && lightClock ? `, ${lightText}` : "";
     const half = !splats && moveRes === "half" && halfClock ? `, ${halfClock.text}` : "";
     const glowText = useBloom && bloomClock ? `, ${bloomClock.text}` : "";
     info.textContent = `viewer: ${gpu}, ${preset.scene} ${scene.count} gaussians, field ${field}, ${variant}, ${look}, ramps ${rampSet}, ${size} px, frame ${frames}, averaged ${accum.count}/${accumFrames()}, ${time}${light}${half}${glowText}`;
