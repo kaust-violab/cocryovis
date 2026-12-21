@@ -9,6 +9,8 @@ import { TS16_DIR, TS16_DIMS, TS16_URLS, TS16_RAMPS, CAMERAS } from "./ts16.mjs"
 const spec = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const out = process.argv[3] ?? process.env.GV_OUT ?? "out";
 const SCENES = process.env.GV_SCENES ?? "scenes";
+// GV_SKIPPING=off renders without task A3 (every cell visible), to compare byte for byte with the default
+const skipping = process.env.GV_SKIPPING === "off" ? { skipping: false } : {};
 const s = await openSession({ mounts: { "/data/ts16": TS16_DIR, "/data/scenes": SCENES } });
 let volume = null, scene = null;
 const results = [];
@@ -28,7 +30,7 @@ for (const r of spec.renders) {
   const size = r.size ?? spec.size ?? 256;
   const config = {
     width: size, height: size, ramps: spec.ramps ?? TS16_RAMPS, numChannels: 4, rawVolumeChannel: 3,
-    ...(spec.defaults ?? {}), ...rest,
+    ...(spec.defaults ?? {}), ...rest, ...skipping,
     camera: typeof camera === "string" ? CAMERAS[camera] : camera,
     params: { ...(spec.defaults?.params ?? {}), ...(rest.params ?? {}) },
   };
