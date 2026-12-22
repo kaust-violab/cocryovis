@@ -33,6 +33,7 @@ import type { Framebuffer } from "@/renderer/core/framebuffer";
 import { checkCellBounds } from "@/renderer/gaussian/gaussianCellBounds";
 import { GaussianCellVisibility } from "@/renderer/gaussian/gaussianCellVisibility";
 import { formatGridStats, gridStats } from "./gridStats";
+import { GpuTimer } from "@/renderer/gaussian/gpuTimer";
 
 export interface CameraConfig {
   position: [number, number, number];
@@ -232,8 +233,8 @@ export class Harness {
   async loadGaussians(headerUrl: string, gridOptions?: GaussianGridOptions) {
     const t0 = performance.now();
     this.scene?.destroy();
-    // task A4: without options, those of GV_CELL_SIZE / GV_MAX_CELLS (lib/session.mjs puts them on the page)
-    const options = gridOptions ?? (globalThis as { GV_GRID?: GaussianGridOptions }).GV_GRID;
+    // task A4: GV_CELL_SIZE / GV_MAX_CELLS / GV_EXACT_LISTS (lib/session.mjs puts them on the page), then gridOptions
+    const options = { ...(globalThis as { GV_GRID?: GaussianGridOptions }).GV_GRID, ...gridOptions };
     this.scene = await GaussianScene.load(this.device, headerUrl, options);
     const size = this.scene.header.volumeSize;
     const maxSize = Math.max(size.x, size.y, size.z);
@@ -387,6 +388,70 @@ export class Harness {
     return pixels;
   }
 
+  /** The marched pass of a configuration (voxel or Gaussian field). */
+  private marchPass(config: RenderConfig) {
+    const kind = config.field ?? "voxel";
+    if (kind === "voxel" && !this.volume) throw new Error("No voxel volume loaded");
+    if (kind === "gaussian" && !this.scene) throw new Error("No Gaussian scene loaded");
+    return new GaussianVolumePass({
+      device: this.device,
+      width: config.width,
+      height: config.height,
+      format: "rgba8unorm",
+      camera: this.camera,
+      ...this.managers,
+      renderingParameters: this.renderingParameters,
+      extParameters: this.extParameters,
+      field: kind === "gaussian" ? { kind, scene: this.scene! } : { kind: "voxel" },
+    });
+  }
+
+  /**
+   * Task A4: GPU time of the marched pass, and of the light cache with lighting "cached", as in the
+   * viewer's measure mode: a new seed every frame, for GC a new light cache every frame, the first
+   * frame left out (shader compile), the median of the others. The visibility bits (A3) are made once,
+   * as after a ramp change. Draws nothing to read back: s.render() makes the image.
+   */
+  async bench(config: RenderConfig, frames = 31) {
+    if (!this.canTime) throw new Error("bench needs timestamp-query");
+    if (config.renderer !== "march") throw new Error("bench times the marched pass only");
+    this.applyCommon(config);
+    const pass = this.marchPass(config);
+    const cached = config.lighting === "cached";
+    const marchTimer = new GpuTimer(this.device);
+    const lightTimer = new GpuTimer(this.device);
+    const march: number[] = [];
+    const light: number[] = [];
+    let encoder = this.device.createCommandEncoder();
+    this.updateBits(encoder, config);
+    this.device.queue.submit([encoder.finish()]);
+    for (let f = 0; f < frames; f++) {
+      this.extParameters.set({ frameSeed: f + 1 });
+      encoder = this.device.createCommandEncoder();
+      if (cached) {
+        pass.updateLightCache(encoder, lightTimer);
+        lightTimer.resolve(encoder);
+      }
+      pass.render(encoder, [0, 0, 0, 1], marchTimer);
+      marchTimer.resolve(encoder);
+      this.device.queue.submit([encoder.finish()]);
+      const ms = await marchTimer.read();
+      const lightMs = cached ? await lightTimer.read() : 0;
+      if (f === 0) continue; // shader compile and uploads
+      if (ms >= 0) march.push(ms);
+      if (cached && lightMs >= 0) light.push(lightMs);
+    }
+    pass.destroy();
+    marchTimer.destroy();
+    lightTimer.destroy();
+    const median = (v: number[]) => {
+      const s = [...v].sort((a, b) => a - b);
+      const m = s.length >> 1;
+      return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+    };
+    return { marchedMs: median(march), lightCacheMs: cached ? median(light) : undefined, frames: march.length };
+  }
+
   async render(config: RenderConfig) {
     this.applyCommon(config);
     const clear = config.clearColor ?? [0, 0, 0, 1];
@@ -395,20 +460,7 @@ export class Harness {
     let extra: Record<string, number> | undefined;
 
     if (config.renderer === "march") {
-      const kind = config.field ?? "voxel";
-      if (kind === "voxel" && !this.volume) throw new Error("No voxel volume loaded");
-      if (kind === "gaussian" && !this.scene) throw new Error("No Gaussian scene loaded");
-      const pass = new GaussianVolumePass({
-        device: this.device,
-        width: config.width,
-        height: config.height,
-        format: "rgba8unorm",
-        camera: this.camera,
-        ...this.managers,
-        renderingParameters: this.renderingParameters,
-        extParameters: this.extParameters,
-        field: kind === "gaussian" ? { kind, scene: this.scene! } : { kind: "voxel" },
-      });
+      const pass = this.marchPass(config);
       const encoder = this.device.createCommandEncoder();
       this.updateBits(encoder, config);
       if (config.lighting === "cached") pass.updateLightCache(encoder);

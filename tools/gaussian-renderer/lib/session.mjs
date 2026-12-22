@@ -78,6 +78,7 @@ export async function openSession({ mounts = {}, port = 8765 } = {}) {
   const grid = {};
   if (process.env.GV_CELL_SIZE) grid.cellSizeInSigma = Number(process.env.GV_CELL_SIZE);
   if (process.env.GV_MAX_CELLS) grid.maxCells = Number(process.env.GV_MAX_CELLS);
+  if (process.env.GV_EXACT_LISTS === "off") grid.exactLists = false; // block 2: lists of the bounding boxes
   await page.addInitScript((g) => { globalThis.GV_GRID = g; }, grid);
   const logs = [];
   page.on("console", (m) => { const t = `[page ${m.type()}] ${m.text()}`; logs.push(t); if (m.type() === "error" || m.type() === "warning") console.log(t); });

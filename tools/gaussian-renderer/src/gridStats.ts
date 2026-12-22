@@ -6,6 +6,8 @@ import { FLOATS_PER_GAUSSIAN_GPU, type GaussianScene } from "@/renderer/gaussian
 export interface GridStats {
   cellSizeInSigma: number;
   maxCells: number;
+  exactLists: boolean; // block 2: rotated Gaussians only in the cells their ellipsoid reaches
+  gridMs: number; // time to build the grid (lists included)
   medianSigmaVoxels: [number, number, number];
   dims: [number, number, number];
   requestedDims: [number, number, number];
@@ -62,6 +64,8 @@ export function gridStats(scene: GaussianScene): GridStats {
   return {
     cellSizeInSigma: grid.options.cellSizeInSigma,
     maxCells: grid.options.maxCells,
+    exactLists: grid.options.exactLists,
+    gridMs: Math.round(grid.ms),
     medianSigmaVoxels: grid.medianSigma.map((s, a) => Math.round(s * size[a] * 100) / 100) as [number, number, number],
     dims: grid.dims,
     requestedDims: grid.requestedDims,
@@ -146,7 +150,7 @@ function exactTest(scene: GaussianScene, rotated: number): ExactTest {
 export function formatGridStats(url: string, s: GridStats): string {
   const [x, y, z] = s.dims;
   const lines = [
-    `harness: grid of ${url}`,
+    `harness: grid of ${url} (exact lists ${s.exactLists ? "on" : "off"}, built in ${s.gridMs} ms)`,
     `  cell size ${s.cellSizeInSigma} sigma (median sigma ${s.medianSigmaVoxels.join(", ")} voxels), maxCells ${s.maxCells}: ` +
       `${x} x ${y} x ${z} = ${s.cells} cells` +
       (s.capped ? `, CAPPED (asked ${s.requestedDims.join(" x ")})` : ", cap not applied"),

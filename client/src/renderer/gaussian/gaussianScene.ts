@@ -31,6 +31,12 @@ export interface GaussianGridOptions {
   cellSizeInSigma?: number;
   /** Upper bound on the number of grid cells. */
   maxCells?: number;
+  /**
+   * Task A4: a rotated Gaussian enters only the cells its kernel support (the
+   * ellipsoid at cutoffSigma) reaches, not every cell of its bounding box.
+   * Default true; false gives the lists of the bounding boxes.
+   */
+  exactLists?: boolean;
 }
 
 export const FLOATS_PER_GAUSSIAN_FILE = 14;
@@ -51,6 +57,8 @@ export interface GaussianGrid {
   medianSigma: [number, number, number];
   /** Cells per axis before the maxCells cap; equal to dims if the cap did not apply. */
   requestedDims: [number, number, number];
+  /** Time to build the grid, in ms. */
+  ms: number;
 }
 
 export interface PackedGaussians {
@@ -169,6 +177,102 @@ export function packGaussians(
   };
 }
 
+/**
+ * Task A4: true only if the kernel of Gaussian i is 0, on the GPU, at every
+ * point gaussCellAt() can send to the cell [lo, hi] (texture space), so the
+ * cell's list can leave the Gaussian out without changing a single pixel.
+ * Undecided cases return false: the entry stays.
+ *
+ * q(d) = d^T A d, d = point - mean, A = inverse covariance (the float32
+ * values the shader reads). Over the box, q is a convex quadratic:
+ * - coordinate descent walks towards the smallest q in the box (per axis the
+ *   best d with the other two fixed, clamped to the box);
+ * - a point with q below the cut proves the kernel reaches the cell: keep;
+ * - convexity gives a lower bound at any point d with gradient g = 2 A d:
+ *   q_min >= q(d) + sum over axes of min over the box of g_a (x_a - d_a).
+ *   If that bound clears the cut with margin, the kernel is 0 everywhere in
+ *   the box: leave the Gaussian out.
+ * Margins, so that the shader never finds q < cutoffQ in a cell that left
+ * the Gaussian out:
+ * - the box grows by BOX_EPS (gaussCellAt rounds pos * dims in float32), and
+ *   the outer side of a border cell goes to infinity (gaussCellAt clamps
+ *   positions outside [0, 1] to the border cells);
+ * - the cut grows by Q_EPS * r * t, r = largest row sum of |A|, t = trace of
+ *   the covariance: float32 rounding of q on the GPU stays below
+ *   about 10 * 2^-24 * r * t * q, so the margin is about 16 times that;
+ *   above RATIO_MAX (extremely elongated Gaussians) the entry always stays.
+ */
+const BOX_EPS = 1e-6;
+const Q_EPS = 1e-5;
+const RATIO_MAX = 1e4;
+const MAX_SWEEPS = 50;
+
+function kernelMissesBox(
+  packed: PackedGaussians,
+  i: number,
+  lo: ArrayLike<number>,
+  hi: ArrayLike<number>,
+  cutoffQ: number
+): boolean {
+  const g = packed.gpu;
+  const o = i * FLOATS_PER_GAUSSIAN_GPU;
+  const axx = g[o + 4];
+  const axy = g[o + 5];
+  const axz = g[o + 6];
+  const ayy = g[o + 7];
+  const ayz = g[o + 8];
+  const azz = g[o + 9];
+  // float32 margin of this Gaussian
+  const r = Math.max(
+    Math.abs(axx) + Math.abs(axy) + Math.abs(axz),
+    Math.abs(axy) + Math.abs(ayy) + Math.abs(ayz),
+    Math.abs(axz) + Math.abs(ayz) + Math.abs(azz)
+  );
+  let t = 0;
+  for (let a = 0; a < 3; a++) {
+    const sigma = packed.halfExtents[i * 3 + a] / packed.cutoffSigma;
+    t += sigma * sigma;
+  }
+  const ratio = r * t;
+  if (!(ratio <= RATIO_MAX)) return false;
+  const qOut = cutoffQ * (1 + Q_EPS * ratio);
+
+  // the box, seen from the mean
+  const lx = lo[0] - g[o];
+  const hx = hi[0] - g[o];
+  const ly = lo[1] - g[o + 1];
+  const hy = hi[1] - g[o + 1];
+  const lz = lo[2] - g[o + 2];
+  const hz = hi[2] - g[o + 2];
+  const clamp = (v: number, l: number, h: number) =>
+    v < l ? l : v > h ? h : v;
+  // min over the box of g_a (x_a - d_a); 0 if g_a is 0 (also on an infinite side)
+  const linMin = (ga: number, l: number, h: number, d: number) =>
+    ga === 0 ? 0 : ga > 0 ? ga * (l - d) : ga * (h - d);
+  let dx = clamp(0, lx, hx);
+  let dy = clamp(0, ly, hy);
+  let dz = clamp(0, lz, hz);
+  for (let sweep = 0; sweep <= MAX_SWEEPS; sweep++) {
+    const gx = axx * dx + axy * dy + axz * dz;
+    const gy = axy * dx + ayy * dy + ayz * dz;
+    const gz = axz * dx + ayz * dy + azz * dz;
+    const q = dx * gx + dy * gy + dz * gz;
+    if (q < qOut) return false; // a point of the box (almost) reaches the cut
+    // lower bound of q over the box (gradient 2 g); NaN or -Infinity: no proof, go on
+    const bound =
+      q +
+      2 *
+        (linMin(gx, lx, hx, dx) +
+          linMin(gy, ly, hy, dy) +
+          linMin(gz, lz, hz, dz));
+    if (bound >= qOut) return true;
+    dx = clamp(-(axy * dy + axz * dz) / axx, lx, hx);
+    dy = clamp(-(axy * dx + ayz * dz) / ayy, ly, hy);
+    dz = clamp(-(axz * dx + ayz * dy) / azz, lz, hz);
+  }
+  return false;
+}
+
 function median(values: Float32Array, stride: number, offset: number) {
   const n = Math.floor(values.length / stride);
   const step = Math.max(1, Math.floor(n / 20000));
@@ -181,12 +285,18 @@ function median(values: Float32Array, stride: number, offset: number) {
 /**
  * Builds the uniform grid over [0, 1]^3. A Gaussian is listed in every cell
  * its kernel support can reach. For axis-aligned Gaussians the test is exact
- * (ellipsoid against box); otherwise the bounding box of the support is used.
+ * (ellipsoid against box). For rotated ones it is kernelMissesBox (task A4),
+ * or, with exactLists false, the bounding box of the support.
  */
 export function buildGaussianGrid(
   packed: PackedGaussians,
-  { cellSizeInSigma = 2.0, maxCells = 6_000_000 }: GaussianGridOptions = {}
+  {
+    cellSizeInSigma = 2.0,
+    maxCells = 6_000_000,
+    exactLists = true,
+  }: GaussianGridOptions = {}
 ): GaussianGrid {
+  const t0 = performance.now();
   const n = packed.count;
   const cutoff = packed.cutoffSigma;
   const dims: [number, number, number] = [1, 1, 1];
@@ -210,6 +320,15 @@ export function buildGaussianGrid(
   const lo = new Int32Array(3);
   const hi = new Int32Array(3);
   const counts = new Uint32Array(total);
+  // task A4: the cutoff as the shader holds it (float32), and the box of one cell for kernelMissesBox
+  const cutoffQ = Math.fround(cutoff2);
+  const boxLo = new Float64Array(3);
+  const boxHi = new Float64Array(3);
+  // one cell edge of the box: grown by BOX_EPS, the outer side of a border cell to infinity
+  const setBox = (a: number, k: number) => {
+    boxLo[a] = k === 0 ? -Infinity : k / dims[a] - BOX_EPS;
+    boxHi[a] = k === dims[a] - 1 ? Infinity : (k + 1) / dims[a] + BOX_EPS;
+  };
 
   // Calls visit(cellIndex) for every cell reached by Gaussian i.
   const forEachCell = (i: number, visit: (cell: number) => void) => {
@@ -224,10 +343,13 @@ export function buildGaussianGrid(
     const sy = packed.axisSigmas[i * 3 + 1];
     const sz = packed.axisSigmas[i * 3 + 2];
     const exact = sx > 0;
+    // task A4: rotated Gaussians, only the cells their ellipsoid reaches
+    const rotatedExact = !exact && exactLists;
     const cx = packed.gpu[o];
     const cy = packed.gpu[o + 1];
     const cz = packed.gpu[o + 2];
     for (let z = lo[2]; z <= hi[2]; z++) {
+      if (rotatedExact) setBox(2, z);
       let dz = 0;
       if (exact) {
         const z0 = z / dims[2];
@@ -235,6 +357,7 @@ export function buildGaussianGrid(
         dz = (cz < z0 ? z0 - cz : cz > z1 ? cz - z1 : 0) / sz;
       }
       for (let y = lo[1]; y <= hi[1]; y++) {
+        if (rotatedExact) setBox(1, y);
         let dy = 0;
         if (exact) {
           const y0 = y / dims[1];
@@ -247,6 +370,9 @@ export function buildGaussianGrid(
             const x1 = (x + 1) / dims[0];
             const dx = (cx < x0 ? x0 - cx : cx > x1 ? cx - x1 : 0) / sx;
             if (dx * dx + dy * dy + dz * dz >= cutoff2) continue;
+          } else if (rotatedExact) {
+            setBox(0, x);
+            if (kernelMissesBox(packed, i, boxLo, boxHi, cutoffQ)) continue;
           }
           visit(x + dims[0] * (y + dims[1] * z));
         }
@@ -280,9 +406,10 @@ export function buildGaussianGrid(
     indices,
     maxPerCell,
     meanPerOccupiedCell: occupied ? running / occupied : 0,
-    options: { cellSizeInSigma, maxCells },
+    options: { cellSizeInSigma, maxCells, exactLists },
     medianSigma,
     requestedDims,
+    ms: performance.now() - t0,
   };
 }
 
