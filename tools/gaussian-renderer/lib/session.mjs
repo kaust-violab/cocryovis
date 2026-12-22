@@ -74,6 +74,11 @@ export async function openSession({ mounts = {}, port = 8765 } = {}) {
     : ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=swiftshader", "--ignore-gpu-blocklist"];
   const browser = await chromium.launch({ args, headless: process.env.GV_HEADLESS !== "0" });
   const page = await browser.newPage();
+  // task A4: grid of the Gaussian scenes; GV_CELL_SIZE = cell edge in median sigmas, GV_MAX_CELLS = cap on the cells
+  const grid = {};
+  if (process.env.GV_CELL_SIZE) grid.cellSizeInSigma = Number(process.env.GV_CELL_SIZE);
+  if (process.env.GV_MAX_CELLS) grid.maxCells = Number(process.env.GV_MAX_CELLS);
+  await page.addInitScript((g) => { globalThis.GV_GRID = g; }, grid);
   const logs = [];
   page.on("console", (m) => { const t = `[page ${m.type()}] ${m.text()}`; logs.push(t); if (m.type() === "error" || m.type() === "warning") console.log(t); });
   page.on("pageerror", (e) => console.log("[page exception]", e.message));

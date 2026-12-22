@@ -45,6 +45,12 @@ export interface GaussianGrid {
   indices: Uint32Array;
   maxPerCell: number;
   meanPerOccupiedCell: number;
+  /** The options used, defaults filled in. */
+  options: Required<GaussianGridOptions>;
+  /** Median standard deviation per axis, texture space: it sets the cell size. */
+  medianSigma: [number, number, number];
+  /** Cells per axis before the maxCells cap; equal to dims if the cap did not apply. */
+  requestedDims: [number, number, number];
 }
 
 export interface PackedGaussians {
@@ -184,11 +190,14 @@ export function buildGaussianGrid(
   const n = packed.count;
   const cutoff = packed.cutoffSigma;
   const dims: [number, number, number] = [1, 1, 1];
+  const medianSigma: [number, number, number] = [0, 0, 0];
   for (let a = 0; a < 3; a++) {
     const sigma = median(packed.halfExtents, 3, a) / cutoff;
+    medianSigma[a] = sigma;
     const cell = Math.max(sigma * cellSizeInSigma, 1e-4);
     dims[a] = Math.min(1024, Math.max(1, Math.round(1 / cell)));
   }
+  const requestedDims: [number, number, number] = [...dims];
   let total = dims[0] * dims[1] * dims[2];
   if (total > maxCells) {
     const shrink = Math.cbrt(maxCells / total);
@@ -271,6 +280,9 @@ export function buildGaussianGrid(
     indices,
     maxPerCell,
     meanPerOccupiedCell: occupied ? running / occupied : 0,
+    options: { cellSizeInSigma, maxCells },
+    medianSigma,
+    requestedDims,
   };
 }
 

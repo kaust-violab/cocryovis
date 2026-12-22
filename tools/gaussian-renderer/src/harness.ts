@@ -32,6 +32,7 @@ import { BloomComposite, type BloomSettings } from "@/renderer/gaussian/bloomCom
 import type { Framebuffer } from "@/renderer/core/framebuffer";
 import { checkCellBounds } from "@/renderer/gaussian/gaussianCellBounds";
 import { GaussianCellVisibility } from "@/renderer/gaussian/gaussianCellVisibility";
+import { formatGridStats, gridStats } from "./gridStats";
 
 export interface CameraConfig {
   position: [number, number, number];
@@ -231,7 +232,9 @@ export class Harness {
   async loadGaussians(headerUrl: string, gridOptions?: GaussianGridOptions) {
     const t0 = performance.now();
     this.scene?.destroy();
-    this.scene = await GaussianScene.load(this.device, headerUrl, gridOptions);
+    // task A4: without options, those of GV_CELL_SIZE / GV_MAX_CELLS (lib/session.mjs puts them on the page)
+    const options = gridOptions ?? (globalThis as { GV_GRID?: GaussianGridOptions }).GV_GRID;
+    this.scene = await GaussianScene.load(this.device, headerUrl, options);
     const size = this.scene.header.volumeSize;
     const maxSize = Math.max(size.x, size.y, size.z);
     this.volumeParameters.set({
@@ -249,7 +252,10 @@ export class Harness {
       extParameters: this.extParameters,
       scene: this.scene,
     });
-    console.log(`harness: cell bounds of ${headerUrl}: ${Math.round(cellBounds.ms)} ms, ${JSON.stringify(boundCheck)}`);
+    // task A4: cells, list lengths, memory and (rotated Gaussians) the exact test of the lists
+    const gridInfo = gridStats(this.scene);
+    const gridText = formatGridStats(headerUrl, gridInfo);
+    console.log(gridText);
     return {
       count: this.scene.count,
       gridDims: this.scene.grid.dims,
@@ -259,6 +265,8 @@ export class Harness {
       ms: performance.now() - t0,
       cellBoundsMs: cellBounds.ms,
       boundCheck,
+      grid: gridInfo,
+      gridText,
     };
   }
 
