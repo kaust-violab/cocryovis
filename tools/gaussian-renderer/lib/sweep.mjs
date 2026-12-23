@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -57,3 +58,15 @@ export const VARIANTS = {
 };
 
 export const sameFile = (a, b) => Buffer.compare(fs.readFileSync(a), fs.readFileSync(b)) === 0;
+
+// block 4: PSNR and SSIM of test against ref, raw and after a 1.5 px blur, from python/compare_images.py
+// (the same numbers as the equivalence tables). Python: GV_PYTHON, else "python" on Windows, "python3" elsewhere.
+export function compareImages(ref, test) {
+  const python = process.env.GV_PYTHON ?? (process.platform === "win32" ? "python" : "python3");
+  const json = `${test}.metrics.json`;
+  const r = spawnSync(python, [path.join(here, "..", "python", "compare_images.py"), ref, test, "--json", json], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`compare_images.py failed: ${r.stderr || r.error}`);
+  // python writes Infinity for identical images, which JSON.parse does not read
+  const m = Object.values(JSON.parse(fs.readFileSync(json, "utf8").replace(/\bInfinity\b/g, "1e999")))[0];
+  return { psnr: m.psnr, ssim: m.ssim, psnrBlur: m.blurred.psnr, ssimBlur: m.blurred.ssim };
+}

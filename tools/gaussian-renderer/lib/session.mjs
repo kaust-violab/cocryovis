@@ -99,6 +99,12 @@ export async function openSession({ mounts = {}, port = 8765 } = {}) {
       if (file) writePng(file, r.width, r.height, rgba);
       return { ms: r.ms, wallMs: Date.now() - t0, width: r.width, height: r.height, file, extra: r.extra };
     },
+    /** Task A4, block 4: the average of `frames` renders (seeds firstSeed, firstSeed + 1, ...) as one PNG. */
+    async renderAverage(config, frames, file, firstSeed = 1) {
+      const r = await page.evaluate(([c, n, s0]) => globalThis.gv.renderAverage(c, n, s0), [config, frames, firstSeed]);
+      if (file) writePng(file, r.width, r.height, Buffer.from(r.pixels, "base64"));
+      return { ms: r.ms, width: r.width, height: r.height, file };
+    },
     async close() { await browser.close(); await new Promise((r) => server.close(r)); },
   };
 }

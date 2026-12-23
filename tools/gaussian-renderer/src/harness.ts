@@ -541,6 +541,32 @@ export class Harness {
     const ms = performance.now() - t0;
     return { width: config.width, height: config.height, ms, extra, pixels: bytesToBase64(pixels) };
   }
+
+  /**
+   * Task A4, block 4: the average of `frames` renders with frame seeds firstSeed, firstSeed + 1, ...
+   * (new jitter, occlusion and shadow samples every time), as the viewer averages while the camera
+   * rests. Two sample rates can then be compared without the grain of a single frame.
+   */
+  async renderAverage(config: RenderConfig, frames: number, firstSeed = 1) {
+    const sum = new Float32Array(config.width * config.height * 4);
+    let ms = 0;
+    for (let f = 0; f < frames; f++) {
+      const r = await this.render({ ...config, ext: { ...config.ext, frameSeed: firstSeed + f } });
+      ms += r.ms;
+      const bytes = base64ToBytes(r.pixels);
+      for (let i = 0; i < sum.length; i++) sum[i] += bytes[i];
+    }
+    const average = new Uint8Array(sum.length);
+    for (let i = 0; i < sum.length; i++) average[i] = Math.round(sum[i] / frames);
+    return { width: config.width, height: config.height, ms, extra: undefined, pixels: bytesToBase64(average) };
+  }
+}
+
+function base64ToBytes(text: string) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 function bytesToBase64(bytes: Uint8Array) {
