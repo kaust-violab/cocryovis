@@ -446,6 +446,25 @@ export class GaussianScene {
     this.packed = packGaussians(header, data);
     this.grid = buildGaussianGrid(this.packed, gridOptions);
     this.cellBounds = computeCellBounds(header, data, this.packed, this.grid);
+    // Task A4: a buffer above the device limits is created invalid and draws
+    // garbage without an exception, so stop before creating any buffer.
+    const limit = Math.min(
+      device.limits.maxBufferSize,
+      device.limits.maxStorageBufferBindingSize
+    );
+    const sizes: [string, number][] = [
+      ["Gaussians", this.packed.gpu.byteLength],
+      ["Gaussian grid cells", this.grid.cells.byteLength],
+      ["Gaussian grid indices", this.grid.indices.byteLength],
+      ["Gaussian grid cell bounds", this.cellBounds.data.byteLength],
+    ];
+    for (const [label, bytes] of sizes) {
+      if (bytes > limit) {
+        throw new Error(
+          `${label}: ${(bytes / 1e6).toFixed(1)} MB, more than the GPU allows in one buffer (${(limit / 1e6).toFixed(1)} MB)`
+        );
+      }
+    }
 
     const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
     this.gaussianBuffer = this.upload("Gaussians", this.packed.gpu, storage);

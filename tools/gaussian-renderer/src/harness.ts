@@ -136,6 +136,8 @@ export class Harness {
       architecture: info?.architecture ?? "",
       description: info?.description ?? "",
       timestampQuery: String(this.canTime),
+      // task A4: the largest buffer the scene may use, in MB
+      maxStorageBufferMB: String(Math.round(Math.min(adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize) / 1e6)),
     };
     this.device = await adapter.requestDevice({
       requiredFeatures: this.canTime ? ["timestamp-query"] : [],
@@ -233,6 +235,7 @@ export class Harness {
   async loadGaussians(headerUrl: string, gridOptions?: GaussianGridOptions) {
     const t0 = performance.now();
     this.scene?.destroy();
+    this.scene = undefined; // task A4: if the new scene does not fit, no destroyed scene stays behind
     // task A4: GV_CELL_SIZE / GV_MAX_CELLS / GV_EXACT_LISTS (lib/session.mjs puts them on the page), then gridOptions
     const options = { ...(globalThis as { GV_GRID?: GaussianGridOptions }).GV_GRID, ...gridOptions };
     this.scene = await GaussianScene.load(this.device, headerUrl, options);
