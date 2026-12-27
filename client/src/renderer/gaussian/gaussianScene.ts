@@ -330,6 +330,25 @@ export function buildGaussianGrid(
     boxHi[a] = k === dims[a] - 1 ? Infinity : (k + 1) / dims[a] + BOX_EPS;
   };
 
+  // task A4, block 5a: the counting pass keeps every kernelMissesBox answer, one
+  // bit per cell, in the order it asks; the filling pass visits the same cells
+  // in the same order and reads the bits instead of testing again
+  let missBits = new Uint32Array(1024);
+  let missCount = 0; // bits written while counting, bits read while filling
+  let filling = false;
+  const missesCell = (i: number) => {
+    const k = missCount++;
+    if (filling) return (missBits[k >>> 5] & (1 << (k & 31))) !== 0;
+    if (k >>> 5 >= missBits.length) {
+      const grown = new Uint32Array(missBits.length * 2);
+      grown.set(missBits);
+      missBits = grown;
+    }
+    const miss = kernelMissesBox(packed, i, boxLo, boxHi, cutoffQ);
+    if (miss) missBits[k >>> 5] |= 1 << (k & 31);
+    return miss;
+  };
+
   // Calls visit(cellIndex) for every cell reached by Gaussian i.
   const forEachCell = (i: number, visit: (cell: number) => void) => {
     const o = i * FLOATS_PER_GAUSSIAN_GPU;
@@ -372,7 +391,7 @@ export function buildGaussianGrid(
             if (dx * dx + dy * dy + dz * dz >= cutoff2) continue;
           } else if (rotatedExact) {
             setBox(0, x);
-            if (kernelMissesBox(packed, i, boxLo, boxHi, cutoffQ)) continue;
+            if (missesCell(i)) continue;
           }
           visit(x + dims[0] * (y + dims[1] * z));
         }
@@ -395,6 +414,8 @@ export function buildGaussianGrid(
   }
   const indices = new Uint32Array(Math.max(running, 1));
   const cursor = new Uint32Array(total);
+  filling = true;
+  missCount = 0;
   for (let i = 0; i < n; i++) {
     forEachCell(i, (cell) => {
       indices[cells[cell * 2] + cursor[cell]++] = i;
