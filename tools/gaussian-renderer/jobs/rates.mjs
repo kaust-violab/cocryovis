@@ -5,12 +5,13 @@
 // noise floor: differences at that level are grain, not sample rate. Only measures; changes no default.
 //   node jobs/rates.mjs <scene> [variants=GM,GC] [ramps=r2] [look=reference] [size=1024]
 //                       [rate=5,4,3,2,5] [average=32] [out=out/rates] [frames=31]
+// warmup: seconds of unmeasured frames before the first measurement (0 = none)
 // Images are compared with images of the same renderer only: against the voxel renderer, compare at the
 // same sample rate on both sides (guide).
 import fs from "node:fs";
 import path from "node:path";
 import { openSession } from "../lib/session.mjs";
-import { parseArgs, loadPreset, baseConfig, VARIANTS, compareImages } from "../lib/sweep.mjs";
+import { parseArgs, loadPreset, baseConfig, VARIANTS, compareImages, warmUp } from "../lib/sweep.mjs";
 
 const { named, plain } = parseArgs(process.argv.slice(2));
 const scene = plain[0] ?? "cryosharp";
@@ -24,6 +25,8 @@ const rates = (named.rate ?? ["5", "4", "3", "2", "5"]).map(Number);
 const average = Number(named.average?.[0] ?? 32);
 const frames = Number(named.frames?.[0] ?? 31);
 const out = named.out?.[0] ?? "out/rates";
+const warmup = Number(named.warmup?.[0] ?? 30);
+let warmed = false;
 fs.mkdirSync(out, { recursive: true });
 
 const s = await openSession({ mounts: { "/data/scenes": SCENES } });
@@ -38,6 +41,8 @@ for (const v of variants) {
     const results = [];
     for (const [k, rate] of rates.entries()) {
       const config = { ...baseConfig(preset, r, size), ...VARIANTS[v], look, params: { sampleRate: rate } };
+      if (!warmed) await warmUp(s, config, warmup);
+      warmed = true;
       const t = await s.call("bench", config, frames);
       const file = path.join(out, `${scene}_${v}_${r}_${look}_${size}_${k}-rate${rate}_avg${average}.png`);
       await s.renderAverage(config, average, file, 1);

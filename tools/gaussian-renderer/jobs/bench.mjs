@@ -3,10 +3,11 @@
 // compared byte for byte with the first grid setting. One scene load per grid setting, in the order given.
 //   node jobs/bench.mjs <scene> [variants=GM,GC] [ramps=r1,r2,r3] [look=reference] [size=1024]
 //                       [lists=off,on,off | cell=2,1,1.5,2.5,3,2] [maxcells=N] [out=out/bench] [frames=31]
+// warmup: seconds of unmeasured frames before the first measurement (0 = none)
 import fs from "node:fs";
 import path from "node:path";
 import { openSession } from "../lib/session.mjs";
-import { parseArgs, gridSettings, loadPreset, baseConfig, VARIANTS, sameFile } from "../lib/sweep.mjs";
+import { parseArgs, gridSettings, loadPreset, baseConfig, VARIANTS, sameFile, warmUp } from "../lib/sweep.mjs";
 
 const { named, plain } = parseArgs(process.argv.slice(2));
 const scene = plain[0] ?? "cryosharp";
@@ -19,6 +20,8 @@ const size = Number(named.size?.[0] ?? 1024);
 const out = named.out?.[0] ?? "out/bench";
 const frames = Number(named.frames?.[0] ?? 31); // the first one is left out: 31 = median of 30
 const settings = gridSettings(named);
+const warmup = Number(named.warmup?.[0] ?? 30);
+let warmed = false;
 fs.mkdirSync(out, { recursive: true });
 
 const s = await openSession({ mounts: { "/data/scenes": SCENES } });
@@ -42,6 +45,8 @@ for (const [k, setting] of settings.entries()) {
   for (const v of variants) {
     for (const r of rampSets) {
       const config = { ...baseConfig(preset, r, size), ...VARIANTS[v], look };
+      if (!warmed) await warmUp(s, config, warmup);
+      warmed = true;
       const t = await s.call("bench", config, frames);
       await s.render(config, file(k, v, r));
       const image = k === 0 ? "" : sameFile(file(0, v, r), file(k, v, r)) ? ", image identical" : ", image DIFFERENT";

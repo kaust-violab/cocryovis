@@ -57,6 +57,19 @@ export const VARIANTS = {
   GSp: { renderer: "splat", refitSamples: 0 },
 };
 
+// block 5b: runs the marched pass for `seconds` before the first measurement, so the gpu reaches its working
+// clock and temperature first (in block 3 the first and last 2.0 differed by up to 5 %)
+export async function warmUp(s, config, seconds) {
+  if (!(seconds > 0)) return;
+  const t0 = Date.now();
+  let rounds = 0;
+  while (Date.now() - t0 < seconds * 1000) {
+    await s.call("bench", config, 10);
+    rounds++;
+  }
+  console.log(`warm-up: ${rounds * 10} frames in ${Math.round((Date.now() - t0) / 1000)} s, not measured`);
+}
+
 export const sameFile = (a, b) => Buffer.compare(fs.readFileSync(a), fs.readFileSync(b)) === 0;
 
 // block 4: PSNR and SSIM of test against ref, raw and after a 1.5 px blur, from python/compare_images.py

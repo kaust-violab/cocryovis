@@ -80,6 +80,8 @@ export async function openSession({ mounts = {}, port = 8765 } = {}) {
   if (process.env.GV_MAX_CELLS) grid.maxCells = Number(process.env.GV_MAX_CELLS);
   if (process.env.GV_EXACT_LISTS === "off") grid.exactLists = false; // block 2: lists of the bounding boxes
   await page.addInitScript((g) => { globalThis.GV_GRID = g; }, grid);
+  // block 5b: GV_EXACT_TEST=on runs the exact test of the lists in gridStats (off by default: it costs time at every load)
+  if (process.env.GV_EXACT_TEST === "on") await page.addInitScript(() => { globalThis.GV_EXACT_TEST = true; });
   const logs = [];
   page.on("console", (m) => { const t = `[page ${m.type()}] ${m.text()}`; logs.push(t); if (m.type() === "error" || m.type() === "warning") console.log(t); });
   page.on("pageerror", (e) => console.log("[page exception]", e.message));

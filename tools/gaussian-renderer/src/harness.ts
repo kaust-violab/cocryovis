@@ -257,7 +257,8 @@ export class Harness {
       scene: this.scene,
     });
     // task A4: cells, list lengths, memory and (rotated Gaussians) the exact test of the lists
-    const gridInfo = gridStats(this.scene);
+    // block 5b: the exact test of the lists only with GV_EXACT_TEST=on (lib/session.mjs puts it on the page)
+    const gridInfo = gridStats(this.scene, (globalThis as { GV_EXACT_TEST?: boolean }).GV_EXACT_TEST === true);
     const gridText = formatGridStats(headerUrl, gridInfo);
     console.log(gridText);
     return {

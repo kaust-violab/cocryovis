@@ -17,7 +17,8 @@ export interface GridStats {
   entries: number; // Gaussian indices in all the cell lists
   perOccupiedCell: { mean: number; median: number; max: number };
   gpuMB: Record<string, number>; // buffer sizes of the scene on the GPU
-  exact?: ExactTest; // only if some Gaussians are rotated
+  rotatedGaussians: number;
+  exact?: ExactTest; // only if some Gaussians are rotated and the test was asked for (GV_EXACT_TEST=on)
 }
 
 // Rotated Gaussians enter every cell their bounding box reaches. The exact test asks, for each of
@@ -33,7 +34,8 @@ export interface ExactTest {
 
 const mb = (bytes: number) => Math.round(bytes / 1e5) / 10;
 
-export function gridStats(scene: GaussianScene): GridStats {
+// block 5b: the exact test costs a second or more per load, so it runs only when asked for
+export function gridStats(scene: GaussianScene, runExactTest = false): GridStats {
   const { grid, packed, header } = scene;
   const size = [header.volumeSize.x, header.volumeSize.y, header.volumeSize.z];
   const total = grid.dims[0] * grid.dims[1] * grid.dims[2];
@@ -79,7 +81,8 @@ export function gridStats(scene: GaussianScene): GridStats {
       max: grid.maxPerCell,
     },
     gpuMB: { ...gpuMB, total: Math.round(Object.values(gpuMB).reduce((a, b) => a + b, 0) * 10) / 10 },
-    exact: rotated > 0 ? exactTest(scene, rotated) : undefined,
+    rotatedGaussians: rotated,
+    exact: rotated > 0 && runExactTest ? exactTest(scene, rotated) : undefined,
   };
 }
 
@@ -161,7 +164,9 @@ export function formatGridStats(url: string, s: GridStats): string {
       ? `  exact test: ${s.exact.rotatedGaussians} rotated Gaussians, ${s.exact.entriesTested} list entries: ` +
         `${s.exact.touchPercent} % touch their cell, ${s.exact.boxOnlyPercent} % only by the bounding box, ` +
         `${s.exact.undecided} undecided (${s.exact.ms} ms)`
-      : `  exact test: all Gaussians axis-aligned, the lists are already exact`,
+      : s.rotatedGaussians > 0
+        ? `  exact test: off (${s.rotatedGaussians} rotated Gaussians; GV_EXACT_TEST=on runs it)`
+        : `  exact test: all Gaussians axis-aligned, the lists are already exact`,
   ];
   return lines.join("\n");
 }
