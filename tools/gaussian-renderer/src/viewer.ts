@@ -11,6 +11,7 @@ import { FreeOrbitCameraController } from "@/renderer/cameraControllers/freeOrbi
 import { Accumulator } from "./accumulator";
 import { GaussianSplatPass } from "@/renderer/gaussian/gaussianSplatPass";
 import { BloomComposite } from "@/renderer/gaussian/bloomComposite";
+import { RenderingParametersBuffer } from "@/renderer/renderingParametersBuffer";
 
 // status line and canvas of viewer.html, "!" = it exists, "as" = it is a canvas
 const info = document.getElementById("info")!;
@@ -27,6 +28,9 @@ const ACCUM_FRAMES = 64;
 
 // a drag counts as stopped when the camera has not changed for this long (ms); until then the marched pass draws at half resolution
 const MOVE_SETTLE_MS = 150;
+// block 5c: sample rate of the marched pass at rest, the default of the render parameters (5); the moving rate menu
+// chooses the one while the camera moves
+const REST_RATE = RenderingParametersBuffer.defaults.sampleRate;
 
 // errors: on the page and in the terminal
 function showError(e: unknown) {
@@ -170,7 +174,7 @@ async function main()
   // gpu stopwatch for the marched pass, only if the device has timestamp-query
   const timer = h.canTime ? new GpuTimer(h.device) : undefined;
   // stopwatches of the other passes, each writes its own median line in the terminal: light cache (GC)
-  const where = () => `${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, skipping ${alternate ? "a/b" : skipping ? "on" : "off"}`;
+  const where = () => `${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, skipping ${alternate ? "a/b" : skipping ? "on" : "off"}, moving ${moveRes} rate ${moveRate}`;
   const lightClock = h.canTime ? new PassClock(h.device, "light cache", MEDIAN_FRAMES, where) : undefined;
   // marched pass at half resolution, while the camera moves (the full-resolution one keeps its own code below)
   const halfClock = h.canTime ? new PassClock(h.device, "marched pass, half res", MEDIAN_FRAMES, where) : undefined;
@@ -205,6 +209,8 @@ async function main()
   let dirty = true; // true at the start, the first frame must be drawn
   let measure = false; // measure menu: redraw every frame as if the camera moved
   let moveRes: "half" | "full" = "half"; // moving menu: resolution of the marched pass while the camera moves
+  let moveRate = REST_RATE; // block 5c, moving rate menu: sample rate of the marched pass while the camera moves
+  let accumHasMoving = false; // block 5c: the average holds a frame drawn at the moving rate (moving at full resolution)
   let useBloom = false; // bloom menu
   let skipping = true; // skipping menu (A3): skip the cells the ramps hide
   let alternate = false; // skipping menu "a/b": skipping takes turns off and on, frame by frame
@@ -230,7 +236,7 @@ async function main()
     if (samples.length > MEDIAN_FRAMES) samples.shift(); // keep only the newest ones
     // every MEDIAN_FRAMES timed frames, one line in the terminal to copy the number
     if (timedFrames % MEDIAN_FRAMES === 1) {
-      console.log(`viewer: ${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, skipping ${skipping ? "on" : "off"}, marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length} frames)`);
+      console.log(`viewer: ${preset.scene}, ${field}, ${variant}, ${look}, ramps ${rampSet}, skipping ${skipping ? "on" : "off"}, moving ${moveRes} rate ${moveRate}, marched pass ${median(samples).toFixed(2)} ms (gpu, median of ${samples.length} frames)`);
     }
   }
 
@@ -259,7 +265,10 @@ async function main()
 
   // one frame: the pass draws into its framebuffer, then the composite copies it to the canvas
   // low: the camera is moving, so the marched pass draws at half resolution and the frame goes straight to the canvas
-  function frame(low: boolean) {
+  // moved: the camera is moving and the pass is the marched one, so it draws at the moving rate (block 5c)
+  function frame(low: boolean, moved: boolean) {
+    // block 5c: the sample rate of this frame (written to the gpu with the next pass, like frameSeed)
+    h.renderingParameters.set({ sampleRate: moved ? moveRate : REST_RATE });
     // the marched pass and the canvas take the size of this frame (resize does nothing if the size is the same;
     // the canvas keeps its size on screen, the browser scales the half-size image up)
     const size = low ? SIZE / 2 : SIZE;
@@ -308,6 +317,7 @@ async function main()
     if (halfTimed) halfClock.timer.resolve(encoder);
     // add this frame to the average (weight 1/n); not while moving
     if (!low) accum.add(encoder);
+    if (!low && moved && moveRate !== REST_RATE) accumHasMoving = true; // block 5c: not to be kept once the camera rests
     // bloom: blur the image that goes to the canvas (the average, or the half-size frame while moving)
     const glow = useBloom ? (low ? bloomDirect : bloom) : undefined;
     const bloomTimed = glow !== undefined && bloomClock !== undefined && bloomClock.ready;
@@ -381,11 +391,14 @@ async function main()
     // still moving: the camera changed less than MOVE_SETTLE_MS ago (a short pause in a drag is not a stop)
     const moving = performance.now() - lastMove < MOVE_SETTLE_MS;
     if (!loading && !lost && !inFlight && (dirty || (!moving && accum.count < accumFrames()))) {
-      if (dirty) accum.reset(); // the camera moved: start a new average
-      // half resolution only while moving and only for the marched pass (the splat draw costs 1-3 ms at any size)
-      const low = dirty && moving && moveRes === "half" && !splats;
+      // the camera moved: start a new average; also (block 5c) when it stopped and the average holds a frame at the moving rate
+      if (dirty || accumHasMoving) accum.reset();
+      accumHasMoving = false;
+      // moving rate and half resolution only while moving and only for the marched pass (the splat draw costs 1-3 ms at any size)
+      const moved = dirty && moving && !splats;
+      const low = moved && moveRes === "half";
       dirty = false; // cleared before drawing: a camera move during this frame sets it again
-      frame(low);
+      frame(low, moved);
     }
     requestAnimationFrame(tick);
   }
@@ -447,6 +460,14 @@ async function main()
   addSelect(panel, "moving", [{ value: "half", label: "half resolution" }, { value: "full", label: "full resolution" }], moveRes, (value) => {
     moveRes = value as "half" | "full";
     clocks.forEach((c) => c.reset()); // bloom costs differently at another size
+  });
+  // block 5c, moving rate: sample rate of the marched pass while the camera moves; at rest it is always REST_RATE (5)
+  addSelect(panel, "moving rate", [{ value: String(REST_RATE), label: `${REST_RATE} (as at rest)` }, { value: "3", label: "3" }], String(moveRate), (value) => {
+    moveRate = Number(value);
+    samples.length = 0; // another rate costs differently
+    timedFrames = 0;
+    clocks.forEach((c) => c.reset());
+    dirty = true;
   });
   // bloom: glow around bright parts, on the image shown; switching it starts a new average (like the look)
   addSelect(panel, "bloom", [{ value: "off", label: "off" }, { value: "on", label: "on" }], "off", (value) => {
