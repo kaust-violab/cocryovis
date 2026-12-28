@@ -3,6 +3,7 @@ or one per residue (its alpha carbon) with a larger sigma.
 
   convert_pdb.py <file.pdb> <scene.json> [--chains A,B,C] [--voxel-size 1.0] [--sigma 1.0]
                  [--per-residue] [--residue-sigma 2.5] [--hetatm] [--no-voxels] [--no-align]
+                 [--vdw [--radius-scale 1.0]]
 
 Writes, next to <scene.json>:
 - the scene (JSON header + .bin, with gaussian_io.write_scene);
@@ -19,6 +20,11 @@ Coordinates: angstrom -> continuous voxel coordinates of a box that holds the at
 (the kernel cut) on every side; voxel i covers [i, i + 1) and has its centre at i + 0.5.
 Weights: every Gaussian the same; the field is computed once with weight 1 and all weights are divided by
 its measured maximum, so the summed field peaks at 1 (the renderer clips the field to 0..1).
+--vdw (colour scene, block 4: atoms as spheres): instead, each atom gets the weight at which its own kernel
+crosses the middle of the fixed "surface" ramp (0.15 to 0.18) at the van der Waals radius of its element (times
+--radius-scale). Inside the atoms the summed field goes above 1 and the renderer clips it, which does not show;
+the edge of every atom sits at its radius. Use a small sigma (0.7 to 0.8 A): the radius must stay below the
+kernel cut (3 sigma), and a small sigma keeps the creases between atoms visible.
 """
 import argparse
 import json
@@ -33,9 +39,14 @@ from voxelize import voxelize
 # one pastel colour per chain, distinct from each other (salmon, sky blue, mint)
 PASTEL = ["#f4a3a3", "#9fc5f0", "#b5e3a1"]
 
+# --vdw: van der Waals radii in angstrom (Bondi 1964); other elements take carbon's
+VDW = {"C": 1.70, "N": 1.55, "O": 1.52, "S": 1.80, "P": 1.80, "SE": 1.90}
+# --vdw: the fixed "surface" ramp; an atom's edge is where its kernel reaches the middle of the ramp
+VDW_RAMP = (0.15, 0.18)
+
 
 def read_pdb(path, chains, hetatm, per_residue):
-    """Heavy atoms of the first model: (chain index, x, y, z in angstrom). Alternate locations: only ' ' or 'A'.
+    """Heavy atoms of the first model: (chain index, x, y, z in angstrom, element). Alternate locations: only ' ' or 'A'.
     HETATM (glycans, ligands; never water) only with hetatm. per_residue: only the alpha carbons of ATOM records."""
     atoms = []
     models = 0
@@ -66,7 +77,7 @@ def read_pdb(path, chains, hetatm, per_residue):
                 continue
             if per_residue and not (rec == "ATOM  " and name == "CA"):
                 continue
-            atoms.append((chains.index(chain), float(line[30:38]), float(line[38:46]), float(line[46:54])))
+            atoms.append((chains.index(chain), float(line[30:38]), float(line[38:46]), float(line[46:54]), element))
     return atoms
 
 
@@ -83,6 +94,26 @@ def surface_ramps(raw, colors, n_chains):
         chains = [{"low": round(lo, 3), "high": round(min(hi, 1.0), 3), "color": colors[c]} for c in range(n_chains)]
         ramps[key] = chains + [empty] * (3 - n_chains) + [raw_ramp]
     return ramps, {"p20": round(p20, 3), "p35": round(p35, 3), "p50": round(p50, 3)}
+
+
+def vdw_weights(elements, sigma, scale):
+    """--vdw: weight per atom so that its kernel, shifted and cut at 3 sigma like the renderer's, reaches the middle
+    of VDW_RAMP at the atom's van der Waals radius: w * k(R) = mid, k(R) = (exp(-R^2 / 2 sigma^2) - s) / (1 - s),
+    s = exp(-4.5). The middle of the ramp passes both tests of the marcher: transfer-function opacity 0.5 there
+    (influence test: above 0.2) and, for the raw channel with the same weight, 0.165 (raw test: above 0.1)."""
+    mid = sum(VDW_RAMP) / 2
+    shift = np.exp(-4.5)
+    table = {}
+    weights = np.empty(len(elements))
+    for i, e in enumerate(elements):
+        if e not in table:
+            r = VDW.get(e, VDW["C"]) * scale
+            if r >= 3 * sigma:
+                sys.exit(f"--vdw: radius {r:.2f} A of {e} is beyond the kernel cut 3 sigma = {3 * sigma:.2f} A; use a larger --sigma")
+            k = (np.exp(-0.5 * (r / sigma) ** 2) - shift) / (1 - shift)
+            table[e] = (r, mid / k)
+        weights[i] = table[e][1]
+    return weights, table
 
 
 def principal_frame(xyz):
@@ -134,6 +165,8 @@ def main():
     ap.add_argument("--hetatm", action="store_true", help="also HETATM records of the chains (glycans, ligands)")
     ap.add_argument("--no-voxels", action="store_true", help="do not write the .raw files (the field is still computed)")
     ap.add_argument("--no-align", action="store_true", help="keep the PDB orientation (no turn to stand along y)")
+    ap.add_argument("--vdw", action="store_true", help="atoms as spheres of their van der Waals radius (see above)")
+    ap.add_argument("--radius-scale", type=float, default=1.0, help="--vdw: factor on every radius")
     args = ap.parse_args()
 
     chains = args.chains.split(",")
@@ -142,8 +175,11 @@ def main():
     atoms = read_pdb(args.pdb, chains, args.hetatm, args.per_residue)
     if not atoms:
         sys.exit(f"no atoms of chains {args.chains} in {args.pdb}")
-    a = np.array(atoms, dtype=np.float64)
+    a = np.array([t[:4] for t in atoms], dtype=np.float64)
+    elements = [t[4] for t in atoms]
     cls, xyz = a[:, 0].astype(int), a[:, 1:4]
+    if args.vdw and args.per_residue:
+        sys.exit("--vdw is for atoms, not with --per-residue")
     counts = {c: int(np.sum(cls == k)) for k, c in enumerate(chains)}
     sigma = args.residue_sigma if args.per_residue else args.sigma
     vs = args.voxel_size
@@ -171,9 +207,15 @@ def main():
     n = len(a)
     scales = np.full((n, 3), sigma / vs)
     quats = np.tile([1.0, 0.0, 0.0, 0.0], (n, 1))  # identity (w, x, y, z): round Gaussians need no rotation
+    atom_w = np.ones(n)
+    if args.vdw:
+        atom_w, table = vdw_weights(elements, sigma, args.radius_scale)
+        counts_e = {e: elements.count(e) for e in table}
+        print("--vdw: element (atoms): radius A -> weight: " +
+              ", ".join(f"{e} ({counts_e[e]}): {r:.2f} -> {w:.3f}" for e, (r, w) in sorted(table.items())))
     weights = np.zeros((n, 4))
-    weights[np.arange(n), cls] = 1.0  # class channel of the chain
-    weights[:, 3] = 1.0  # Raw: every atom
+    weights[np.arange(n), cls] = atom_w  # class channel of the chain
+    weights[:, 3] = atom_w  # Raw: every atom
 
     # the field with weight 1, then every weight divided by its measured maximum (the renderer clips to 0..1)
     header = {"volumeSize": {"x": int(dims[0]), "y": int(dims[1]), "z": int(dims[2])},
@@ -183,9 +225,12 @@ def main():
     print(f"volume {dims[0]} x {dims[1]} x {dims[2]} voxels of {vs} A; voxelising (seconds to a minute)…")
     vol = voxelize(header, data)
     peak = float(vol[3].max())
-    weights /= peak
-    vol /= peak
-    print(f"summed field with weight 1: measured maximum {peak:.4g}; every weight is 1 / {peak:.4g} = {1 / peak:.4g}")
+    if args.vdw:
+        print(f"--vdw: summed field up to {peak:.4g} inside the atoms; the renderer clips it to 1 (not visible)")
+    else:
+        weights /= peak
+        vol /= peak
+        print(f"summed field with weight 1: measured maximum {peak:.4g}; every weight is 1 / {peak:.4g} = {1 / peak:.4g}")
 
     channels = [f"Chain{c}" for c in chains] + [f"Empty{k}" for k in range(len(chains), 3)] + ["Raw"]
     header = write_scene(args.out, means.astype(np.float32), scales.astype(np.float32), quats.astype(np.float32),
@@ -195,7 +240,8 @@ def main():
                                 "hetatm": args.hetatm, "voxelSizeA": vs, "sigmaA": sigma, "originA": lo.round(3).tolist(),
                                 "turn": {"centreA": centre.round(4).tolist(), "rotation": rot.round(6).tolist(),
                                          "chimerax": chimerax},
-                                "weight": f"1 / measured maximum of the summed field ({peak:.4g})"})
+                                "weight": (f"--vdw: per element, the kernel reaches the middle of the ramp {VDW_RAMP} at the van der Waals radius x {args.radius_scale}"
+                                           if args.vdw else f"1 / measured maximum of the summed field ({peak:.4g})")})
     print(f"wrote {header['count']} Gaussians: {args.out} and {header['file']}")
 
     folder, scene = os.path.dirname(os.path.abspath(args.out)), os.path.splitext(os.path.basename(args.out))[0]
@@ -205,6 +251,10 @@ def main():
     print(f"field: max {vol[3].max():.3f}, voxels > 1: {int((vol[3] > 1).sum())}, visible (> 0.1): {int((vol[3] > 0.1).sum())}")
 
     ramps, percentiles = surface_ramps(vol[3], PASTEL, len(chains))
+    if args.vdw:  # one fixed ramp: the weights were chosen for it
+        empty = {"low": 0.9, "high": 1.0, "color": "#000000"}
+        ramps = {"surface": [{"low": VDW_RAMP[0], "high": VDW_RAMP[1], "color": PASTEL[c]} for c in range(len(chains))]
+                 + [empty] * (3 - len(chains)) + [{"low": 0.0, "high": 1.0, "color": "#ffffff"}]}
     preset = {"scene": scene, "dims": dims.tolist(), "channels": channels, "numChannels": 4, "rawVolumeChannel": 3,
               "voxels": None if args.no_voxels else f"{scene}_vox", "ramps": ramps, "defaultRamps": "surface",
               "cameras": cameras(means, dims), "defaultCamera": "whole", "fieldPercentiles": percentiles,

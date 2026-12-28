@@ -104,8 +104,14 @@ export async function openSession({ mounts = {}, port = 8765 } = {}) {
     /** Task A4, block 4: the average of `frames` renders (seeds firstSeed, firstSeed + 1, ...) as one PNG. */
     async renderAverage(config, frames, file, firstSeed = 1) {
       const r = await page.evaluate(([c, n, s0]) => globalThis.gv.renderAverage(c, n, s0), [config, frames, firstSeed]);
-      if (file) writePng(file, r.width, r.height, Buffer.from(r.pixels, "base64"));
-      return { ms: r.ms, width: r.width, height: r.height, file };
+      const rgba = Buffer.from(r.pixels, "base64");
+      if (file) writePng(file, r.width, r.height, rgba);
+      // colour scene, block 4: mean brightness (0..1) of the object, i.e. of the pixels that are not background
+      let sum = 0, count = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        if (Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) > 2) { sum += 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2]; count++; }
+      }
+      return { ms: r.ms, width: r.width, height: r.height, file, objectBrightness: count ? sum / count / 255 : 0 };
     },
     async close() { await browser.close(); await new Promise((r) => server.close(r)); },
   };
