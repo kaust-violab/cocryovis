@@ -35,6 +35,13 @@ import { GaussianCellVisibility } from "@/renderer/gaussian/gaussianCellVisibili
 import { formatGridStats, gridStats } from "./gridStats";
 import { GpuTimer } from "@/renderer/gaussian/gpuTimer";
 
+// light block 5: the looks a job can ask for by name, and the lookMode each one sets in the shader
+const LOOK_MODES = {
+  fast: LookMode.Fast,
+  reference: LookMode.Reference,
+  normals: LookMode.Normals,
+} as const;
+
 export interface CameraConfig {
   position: [number, number, number];
   viewCenter: [number, number, number];
@@ -57,7 +64,7 @@ export interface RenderConfig {
   renderer: "original" | "march" | "splat";
   /** Field of the "march" renderer. */
   field?: "voxel" | "gaussian";
-  look?: "fast" | "reference";
+  look?: keyof typeof LOOK_MODES;
   lighting?: "per-sample" | "cached";
   ext?: Partial<ExtParameters>;
   /** Splat renderer: sample points per Gaussian for the fit to the classified field (0 = plain splats). */
@@ -321,7 +328,7 @@ export class Harness {
     }
     this.extParameters.set(ExtParametersBuffer.defaults);
     this.extParameters.set({
-      lookMode: config.look === "reference" ? LookMode.Reference : LookMode.Fast,
+      lookMode: LOOK_MODES[config.look ?? "fast"],
       lightingMode: config.lighting === "cached" ? LightingMode.Cached : LightingMode.PerSample,
     });
     if (config.ext) this.extParameters.set(config.ext);

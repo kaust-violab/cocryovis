@@ -66,6 +66,7 @@ struct AnnotationChannelData {
 // Parameters added by the Gaussian volume pass.
 struct ExtParam {
 	// 0: CoCryoViS look (volume.fs.wgsl). 1: reference look after Nano-Oetzi, Section 5.2.
+	// 3: the normal of the Gaussian field as a colour (a check, light block 5).
 	lookMode: u32,
 	// 0: lighting evaluated at every ray sample. 1: lighting read from the per-Gaussian cache.
 	lightingMode: u32,

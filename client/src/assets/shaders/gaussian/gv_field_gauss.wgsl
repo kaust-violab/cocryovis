@@ -92,6 +92,35 @@ fn fieldAt(pos: vec3<f32>) -> vec4<f32> {
 	return clamp(acc, vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
+// Light block 5: gradient of the field in texture space, for the normal of the surface.
+// The field meant here is one number per point: for every Gaussian, its class weights
+// times classMask (1 for the classes that count, 0 for the rest), times its kernel,
+// summed without the clamp of fieldAt. The kernel is (exp(-q / 2) - shift) * norm with
+// q = d . (IC * d), so its gradient is -exp(-q / 2) * norm * (IC * d).
+fn fieldGradAt(pos: vec3<f32>, classMask: vec4<f32>) -> vec3<f32> {
+	let cell = gaussCellAt(pos);
+	var grad = vec3<f32>(0.0);
+	let end = cell.x + cell.y;
+	for (var k = cell.x; k < end; k = k + 1u) {
+		let i = gaussGridIndices[k];
+		let d = pos - gaussians[i].mean.xyz;
+		let ic0 = gaussians[i].ic0;
+		let ic1 = gaussians[i].ic1;
+		// IC * d; the inverse covariance is symmetric: (xx xy xz) (xy yy yz) (xz yz zz)
+		let icd = vec3<f32>(
+			ic0.x * d.x + ic0.y * d.y + ic0.z * d.z,
+			ic0.y * d.x + ic0.w * d.y + ic1.x * d.z,
+			ic0.z * d.x + ic1.x * d.y + ic1.y * d.z);
+		let q = dot(d, icd);
+		// the same cut as gaussKernel: beyond it the Gaussian adds nothing
+		if (q < gaussGrid.cutoffQ) {
+			let w = dot(gaussians[i].weights, classMask);
+			grad = grad - (w * exp(- 0.5 * q) * gaussGrid.kernelNorm) * icd;
+		}
+	}
+	return grad;
+}
+
 struct FieldSample {
 	// channel values, clamped like fieldAt
 	value: vec4<f32>,

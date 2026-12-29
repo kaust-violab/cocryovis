@@ -34,10 +34,23 @@ fn main(input: FragmentInput) -> FragmentOutput {
 	var volumeRatio = volumeParameters.ratio.xyz;
 
 	let referenceLook = ext.lookMode == 1u;
+	// light block 5: look 3 paints the normal of the field as a colour (a check, not a look to keep)
+	let normalsLook = ext.lookMode == 3u;
 	let cachedLighting = ext.lightingMode == 1u;
 
+	// light block 5: which channels make the surface whose normal is wanted: 1 for the
+	// visible classes, 0 for the hidden ones and for the raw channel
+	var classMask = vec4<f32>(0.0);
+	if (normalsLook) {
+		for (var c: i32 = 0; c < numChannels; c = c + 1) {
+			if (c != rawVolumeChannel) {
+				classMask[c] = f32(channelData[c].visible);
+			}
+		}
+	}
+
 	// intialize random seed
-	if (referenceLook) {
+	if (referenceLook || normalsLook) {
 		seedGlobal = wang_hash(u32(input.fragCoord.x) * 1973u + u32(input.fragCoord.y) * 9277u + ext.frameSeed * 26699u);
 	}
 	else {
@@ -135,6 +148,18 @@ fn main(input: FragmentInput) -> FragmentOutput {
 			continue;
 		}
 
+		// light block 5: normal of the surface at this sample, in world space, pointing out of
+		// the object (against the gradient: the field grows inwards). The gradient is in texture
+		// space; a texture axis is 2 * volumeRatio long in the world, so each component is
+		// divided by its volumeRatio (the factor 2 disappears in normalize). Zero = no gradient.
+		var normal = vec3<f32>(0.0);
+		if (normalsLook) {
+			let g = fieldGradAt(isec1, classMask) / volumeRatio;
+			if (dot(g, g) > 0.0) {
+				normal = normalize(- g);
+			}
+		}
+
 		// ============= AMBIENT OCCLUSION AND SOFT SHADOWS =============
 		var ao = 0.0;
 		var shadow = 0.0;
@@ -155,7 +180,7 @@ fn main(input: FragmentInput) -> FragmentOutput {
 				shadow = shadowRef(isec0, isec1, refLightPos);
 			}
 		}
-		else {
+		else if (!normalsLook) {
 			if (enableAO) {
 				ao = aoFast(isec1);
 			}
@@ -189,6 +214,10 @@ fn main(input: FragmentInput) -> FragmentOutput {
 			else {
 				color = mix(color, vec3<f32>(0.0, 0.01, 0.02), ao);
 				color = mix(color, vec3<f32>(0.0, 0.015, 0.03), shadow);
+			}
+			// light block 5: the normal as a colour: x, y, z from -1..1 to red, green, blue 0..1
+			if (normalsLook) {
+				color = normal * 0.5 + 0.5;
 			}
 			color = mixAnnotationColor(color, isec0, annotationColor);
 

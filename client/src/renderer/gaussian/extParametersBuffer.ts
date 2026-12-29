@@ -12,6 +12,8 @@ export const LookMode = {
   Fast: 0,
   /** Reference look after Nano-Oetzi (TVCG), Section 5.2. */
   Reference: 1,
+  /** Light block 5, a check: the normal of the Gaussian field as a colour. */
+  Normals: 3,
 } as const;
 
 /** Where ambient occlusion and shadows are evaluated. */
