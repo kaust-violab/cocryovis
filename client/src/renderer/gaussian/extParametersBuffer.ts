@@ -61,7 +61,7 @@ const extParametersDescriptor = {
   shadeLightDirViewX: Float32(),
   shadeLightDirViewY: Float32(),
   shadeLightDirViewZ: Float32(),
-  /** Shaded look: share of the normal that comes from the nearest atom (used from step 4 on). */
+  /** Shaded look: share of the normal that comes from the nearest atom (0 = none, 1 = all). */
   shadeAtomMix: Float32(),
 } as const;
 

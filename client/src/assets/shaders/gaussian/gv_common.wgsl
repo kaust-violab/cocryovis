@@ -105,7 +105,7 @@ struct ExtParam {
 	shadeKey: f32,
 
 	// Shaded look: direction towards the light in view space (any length), and how much of
-	// the normal comes from the nearest atom instead of the whole field (used from step 4 on).
+	// the normal comes from the nearest atom instead of the whole field (0 = none, 1 = all).
 	shadeLightDirView: vec3<f32>,
 	shadeAtomMix: f32,
 }

@@ -166,9 +166,20 @@ fn main(input: FragmentInput) -> FragmentOutput {
 		// divided by its volumeRatio (the factor 2 disappears in normalize). Zero = no gradient.
 		var normal = vec3<f32>(0.0);
 		if (needNormal) {
-			let g = fieldGradAt(isec1, classMask) / volumeRatio;
+			let fg = fieldGradAt(isec1, classMask);
+			let g = fg.grad / volumeRatio;
 			if (dot(g, g) > 0.0) {
 				normal = normalize(- g);
+			}
+			// step 4: the normal of the nearest atom alone (IC * d points out of that atom, so no
+			// minus sign), mixed with the normal of the whole field: 0 = only the field (smooth,
+			// atoms fused), 1 = only the atom (every atom its own little ball)
+			let a = fg.atom / volumeRatio;
+			if (ext.shadeAtomMix > 0.0 && dot(a, a) > 0.0) {
+				let mixed = mix(normal, normalize(a), ext.shadeAtomMix);
+				if (dot(mixed, mixed) > 0.0) {
+					normal = normalize(mixed);
+				}
 			}
 		}
 

@@ -97,9 +97,20 @@ fn fieldAt(pos: vec3<f32>) -> vec4<f32> {
 // times classMask (1 for the classes that count, 0 for the rest), times its kernel,
 // summed without the clamp of fieldAt. The kernel is (exp(-q / 2) - shift) * norm with
 // q = d . (IC * d), so its gradient is -exp(-q / 2) * norm * (IC * d).
-fn fieldGradAt(pos: vec3<f32>, classMask: vec4<f32>) -> vec3<f32> {
+struct FieldGrad {
+	// gradient of the summed field
+	grad: vec3<f32>,
+	// step 4: IC * d of the one Gaussian that adds most to the field at this point (its weight
+	// times its kernel). It points out of that Gaussian alone: the normal of "its own" surface.
+	// Zero if no Gaussian reaches the point.
+	atom: vec3<f32>,
+}
+
+fn fieldGradAt(pos: vec3<f32>, classMask: vec4<f32>) -> FieldGrad {
 	let cell = gaussCellAt(pos);
 	var grad = vec3<f32>(0.0);
+	var best = 0.0;
+	var atom = vec3<f32>(0.0);
 	let end = cell.x + cell.y;
 	for (var k = cell.x; k < end; k = k + 1u) {
 		let i = gaussGridIndices[k];
@@ -115,10 +126,20 @@ fn fieldGradAt(pos: vec3<f32>, classMask: vec4<f32>) -> vec3<f32> {
 		// the same cut as gaussKernel: beyond it the Gaussian adds nothing
 		if (q < gaussGrid.cutoffQ) {
 			let w = dot(gaussians[i].weights, classMask);
-			grad = grad - (w * exp(- 0.5 * q) * gaussGrid.kernelNorm) * icd;
+			let e = exp(- 0.5 * q);
+			grad = grad - (w * e * gaussGrid.kernelNorm) * icd;
+			// step 4: what this Gaussian adds to the field here; keep the largest
+			let share = w * (e - gaussGrid.kernelShift) * gaussGrid.kernelNorm;
+			if (share > best) {
+				best = share;
+				atom = icd;
+			}
 		}
 	}
-	return grad;
+	var result: FieldGrad;
+	result.grad = grad;
+	result.atom = atom;
+	return result;
 }
 
 struct FieldSample {
