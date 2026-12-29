@@ -35,13 +35,14 @@ import { GaussianCellVisibility } from "@/renderer/gaussian/gaussianCellVisibili
 import { formatGridStats, gridStats } from "./gridStats";
 import { GpuTimer } from "@/renderer/gaussian/gpuTimer";
 
-// light block 5: the looks a job can ask for by name, and the lookMode each one sets in the shader
-const LOOK_MODES = {
+// light block 5: the looks a job or the viewer can ask for by name, and the lookMode each one sets in the shader
+export const LOOK_MODES = {
   fast: LookMode.Fast,
   reference: LookMode.Reference,
   shaded: LookMode.Shaded,
   normals: LookMode.Normals,
 } as const;
+export type Look = keyof typeof LOOK_MODES;
 
 export interface CameraConfig {
   position: [number, number, number];
@@ -65,7 +66,7 @@ export interface RenderConfig {
   renderer: "original" | "march" | "splat";
   /** Field of the "march" renderer. */
   field?: "voxel" | "gaussian";
-  look?: keyof typeof LOOK_MODES;
+  look?: Look;
   lighting?: "per-sample" | "cached";
   ext?: Partial<ExtParameters>;
   /** Splat renderer: sample points per Gaussian for the fit to the classified field (0 = plain splats). */

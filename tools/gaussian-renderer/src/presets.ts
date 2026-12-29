@@ -2,7 +2,7 @@
 // converted scenes and jobs/make_ts16_preset.mjs for ts16; jobs/viewer.mjs reads every
 // <scene>.display.json in GV_SCENES and puts them on the page before it loads
 
-import type { CameraConfig, RampConfig, RenderConfig } from "./harness";
+import type { CameraConfig, Look, RampConfig, RenderConfig } from "./harness";
 
 export interface DisplayPreset {
   scene: string; // scene header: /data/scenes/<scene>.json
@@ -24,7 +24,7 @@ export function loadPresets(): DisplayPreset[] {
 }
 
 // render configuration for one scene: marched Gaussians with the preset's default ramps and camera
-export function configFromPreset(p: DisplayPreset, look: "fast" | "reference", size: number): RenderConfig {
+export function configFromPreset(p: DisplayPreset, look: Look, size: number): RenderConfig {
   return {
     renderer: "march",
     field: "gaussian",

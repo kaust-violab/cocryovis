@@ -1,8 +1,8 @@
 //harness init + adapter info
-import { Harness } from "./harness";
+import { Harness, LOOK_MODES, type Look } from "./harness";
 import { configFromPreset, loadPresets} from "./presets";
 import { addSelect, setChoices } from "./panel";
-import { LightingMode, LookMode } from "@/renderer/gaussian/extParametersBuffer";
+import { LightingMode } from "@/renderer/gaussian/extParametersBuffer";
 import { PassClock } from "./passClock";
 import { GaussianVolumePass } from "@/renderer/gaussian/gaussianVolumePass"; //@/ is client dir
 import { FullscreenComposite } from "@/renderer/core/fullscreenComposite";
@@ -70,7 +70,7 @@ async function main()
     if (!presets.length) throw new Error("no display presets: open the viewer with node jobs/viewer.mjs");
     const wanted = new URLSearchParams(location.search).get("scene");
     let preset = presets.find((p) => p.scene === wanted) ?? presets[0];
-    let look: "fast" | "reference" = "reference";
+    let look: Look = "reference";
     // field the pass reads: the gaussians, the original voxel data of the preset, or the voxelisation of its gaussians
     let field: "gaussian" | "data" | "fit" = "gaussian";
     // variant: marched with the light computed per sample (GM) or read from a cache per gaussian (GC), or splats re-fitted (GSr) or plain (GSp)
@@ -225,8 +225,9 @@ async function main()
   let inFlight = false;
 
   // the fast look ignores frameSeed (guide, Q1): its frames are all equal, so one frame is the final image
+  // (reference, shaded and normals take a new seed every frame, so their frames are averaged)
   // splats do not average either (guide, A1 table: nothing changes, nothing to do)
-  const accumFrames = () => (look === "reference" && !splats ? ACCUM_FRAMES : 1);
+  const accumFrames = () => (look !== "fast" && !splats ? ACCUM_FRAMES : 1);
 
   // one gpu time arrives: skip the first frame (shader compile) and negative values (counter reset)
   function record(ms: number) {
@@ -428,9 +429,16 @@ async function main()
     // splats and the marched pass are different passes: build the new one (GM <-> GC only changes the uniform)
     if (!(marched(before) && marched(variant))) reload(makePass);
   });
-  addSelect(panel, "look", [{ value: "reference", label: "reference" }, { value: "fast", label: "fast (cocryovis)" }], look, (value) => {
-    look = value as "fast" | "reference";
-    h.extParameters.set({ lookMode: look === "reference" ? LookMode.Reference : LookMode.Fast });
+  // light block 5: shaded and normals need the gradient of the Gaussian field (with a voxel field it is zero)
+  const looks = [
+    { value: "reference", label: "reference" },
+    { value: "fast", label: "fast (cocryovis)" },
+    { value: "shaded", label: "shaded (gaussians: light by the normal)" },
+    { value: "normals", label: "normals (gaussians: a check)" },
+  ];
+  addSelect(panel, "look", looks, look, (value) => {
+    look = value as Look;
+    h.extParameters.set({ lookMode: LOOK_MODES[look] });
     samples.length = 0; // another look costs differently
     timedFrames = 0;
     clocks.forEach((c) => c.reset());
