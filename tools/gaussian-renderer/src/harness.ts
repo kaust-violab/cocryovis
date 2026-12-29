@@ -39,6 +39,7 @@ import { GpuTimer } from "@/renderer/gaussian/gpuTimer";
 const LOOK_MODES = {
   fast: LookMode.Fast,
   reference: LookMode.Reference,
+  shaded: LookMode.Shaded,
   normals: LookMode.Normals,
 } as const;
 

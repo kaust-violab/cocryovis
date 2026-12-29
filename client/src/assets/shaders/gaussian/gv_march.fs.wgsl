@@ -33,15 +33,20 @@ fn main(input: FragmentInput) -> FragmentOutput {
 
 	var volumeRatio = volumeParameters.ratio.xyz;
 
-	let referenceLook = ext.lookMode == 1u;
+	// light block 5: look 2 (shaded) is the reference look plus one factor, so it takes every
+	// reference branch below: the same seed, aoRef, shadowRef and tints
+	let referenceLook = referenceLighting();
+	let shadedLook = ext.lookMode == 2u;
 	// light block 5: look 3 paints the normal of the field as a colour (a check, not a look to keep)
 	let normalsLook = ext.lookMode == 3u;
+	// the looks that need the normal of the surface
+	let needNormal = shadedLook || normalsLook;
 	let cachedLighting = ext.lightingMode == 1u;
 
 	// light block 5: which channels make the surface whose normal is wanted: 1 for the
 	// visible classes, 0 for the hidden ones and for the raw channel
 	var classMask = vec4<f32>(0.0);
-	if (normalsLook) {
+	if (needNormal) {
 		for (var c: i32 = 0; c < numChannels; c = c + 1) {
 			if (c != rawVolumeChannel) {
 				classMask[c] = f32(channelData[c].visible);
@@ -87,6 +92,13 @@ fn main(input: FragmentInput) -> FragmentOutput {
 	var enableAnnotations = bool(param.enableAnnotations);
 
 	let refLightPos = (camera.viewInv * vec4<f32>(ext.refLightPosView, 1.0)).xyz;
+
+	// light block 5, shaded look: direction towards its light, from view space to world space
+	// (w = 0: a direction turns with the camera but does not move with it)
+	var shadeLightDir = vec3<f32>(0.0, 1.0, 0.0);
+	if (shadedLook) {
+		shadeLightDir = normalize((camera.viewInv * vec4<f32>(ext.shadeLightDirView, 0.0)).xyz);
+	}
 
 	for (var i: i32 = 0; i < iterations; i += 1) {
 		//calculate intersection along the ray
@@ -153,11 +165,19 @@ fn main(input: FragmentInput) -> FragmentOutput {
 		// space; a texture axis is 2 * volumeRatio long in the world, so each component is
 		// divided by its volumeRatio (the factor 2 disappears in normalize). Zero = no gradient.
 		var normal = vec3<f32>(0.0);
-		if (normalsLook) {
+		if (needNormal) {
 			let g = fieldGradAt(isec1, classMask) / volumeRatio;
 			if (dot(g, g) > 0.0) {
 				normal = normalize(- g);
 			}
+		}
+
+		// light block 5, shaded look: how much light this sample gets for the way it faces:
+		// the same everywhere (ambient), more when it faces up (hemi: the sky is brighter than
+		// the ground), and more when it faces the light (key)
+		var lit = 1.0;
+		if (shadedLook) {
+			lit = ext.shadeAmbient + ext.shadeHemi * (0.5 + 0.5 * normal.y) + ext.shadeKey * max(dot(normal, shadeLightDir), 0.0);
 		}
 
 		// ============= AMBIENT OCCLUSION AND SOFT SHADOWS =============
@@ -207,6 +227,10 @@ fn main(input: FragmentInput) -> FragmentOutput {
 			}
 
 			if (referenceLook) {
+				// light block 5: the shaded look lights the colour before the two tints
+				if (shadedLook) {
+					color = color * lit;
+				}
 				color = mix(color, color * ext.refTint, clamp(shadow * ext.refShadowWeight, 0.0, 1.0));
 				color = mix(color, color * ext.refTint, clamp(ao * ext.refAoWeight, 0.0, 1.0));
 				color = color * ext.refGain;

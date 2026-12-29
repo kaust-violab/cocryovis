@@ -12,6 +12,8 @@ export const LookMode = {
   Fast: 0,
   /** Reference look after Nano-Oetzi (TVCG), Section 5.2. */
   Reference: 1,
+  /** Light block 5: the reference look plus a light that depends on the direction the surface faces. */
+  Shaded: 2,
   /** Light block 5, a check: the normal of the Gaussian field as a colour. */
   Normals: 3,
 } as const;
@@ -24,7 +26,7 @@ export const LightingMode = {
   Cached: 1,
 } as const;
 
-// Must match struct ExtParam in gv_common.wgsl (96 bytes).
+// Must match struct ExtParam in gv_common.wgsl (112 bytes).
 const extParametersDescriptor = {
   lookMode: Uint32(),
   lightingMode: Uint32(),
@@ -50,9 +52,17 @@ const extParametersDescriptor = {
   frameSeed: Uint32(),
 
   cacheRepeats: Uint32(),
-  reserved0: Uint32(),
-  reserved1: Uint32(),
-  reserved2: Uint32(),
+  /** Shaded look: light = ambient + hemi * (0.5 + 0.5 * normal.y) + key * max(dot(normal, light), 0). */
+  shadeAmbient: Float32(),
+  shadeHemi: Float32(),
+  shadeKey: Float32(),
+
+  /** Shaded look: direction towards the light in view space (any length). */
+  shadeLightDirViewX: Float32(),
+  shadeLightDirViewY: Float32(),
+  shadeLightDirViewZ: Float32(),
+  /** Shaded look: share of the normal that comes from the nearest atom (used from step 4 on). */
+  shadeAtomMix: Float32(),
 } as const;
 
 export type ExtParameters = DecodedBuffer<typeof extParametersDescriptor>;
@@ -92,9 +102,16 @@ export class ExtParametersBuffer extends WebGpuBufferBBO<
     frameSeed: 0,
 
     cacheRepeats: 4,
-    reserved0: 0,
-    reserved1: 0,
-    reserved2: 0,
+    // light block 5: values of the prototype, set by eye
+    shadeAmbient: 0.4,
+    shadeHemi: 0.26,
+    shadeKey: 0.74,
+
+    // from the molecule towards the lamp tried in step 1: up, to the left and towards the viewer
+    shadeLightDirViewX: -0.42,
+    shadeLightDirViewY: 0.63,
+    shadeLightDirViewZ: 0.65,
+    shadeAtomMix: 0.65,
   } as const;
 
   constructor(device: GPUDevice, init?: Partial<ExtParameters>) {

@@ -66,7 +66,8 @@ struct AnnotationChannelData {
 // Parameters added by the Gaussian volume pass.
 struct ExtParam {
 	// 0: CoCryoViS look (volume.fs.wgsl). 1: reference look after Nano-Oetzi, Section 5.2.
-	// 3: the normal of the Gaussian field as a colour (a check, light block 5).
+	// 2: shaded look (light block 5): the reference look plus a light that depends on the
+	// direction the surface faces. 3: the normal of the Gaussian field as a colour (a check).
 	lookMode: u32,
 	// 0: lighting evaluated at every ray sample. 1: lighting read from the per-Gaussian cache.
 	lightingMode: u32,
@@ -97,9 +98,16 @@ struct ExtParam {
 
 	// Number of sample sets averaged per Gaussian when the light cache is filled.
 	cacheRepeats: u32,
-	reserved0: u32,
-	reserved1: u32,
-	reserved2: u32,
+	// Shaded look (light block 5): the colour is multiplied by
+	// shadeAmbient + shadeHemi * (0.5 + 0.5 * normal.y) + shadeKey * max(dot(normal, light), 0)
+	shadeAmbient: f32,
+	shadeHemi: f32,
+	shadeKey: f32,
+
+	// Shaded look: direction towards the light in view space (any length), and how much of
+	// the normal comes from the nearest atom instead of the whole field (used from step 4 on).
+	shadeLightDirView: vec3<f32>,
+	shadeAtomMix: f32,
 }
 
 @group(0) @binding(0)
@@ -131,6 +139,11 @@ var<uniform> clippingPlane: ClippingPlane;
 
 @group(0) @binding(11)
 var<uniform> ext: ExtParam;
+
+// Looks 1 and 2 share the lighting of the reference look: its random seed, aoRef, shadowRef and tints.
+fn referenceLighting() -> bool {
+	return ext.lookMode == 1u || ext.lookMode == 2u;
+}
 
 var<private> seedGlobal: u32;
 
