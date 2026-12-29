@@ -108,6 +108,14 @@ struct ExtParam {
 	// the normal comes from the nearest atom instead of the whole field (0 = none, 1 = all).
 	shadeLightDirView: vec3<f32>,
 	shadeAtomMix: f32,
+
+	// Shaded look, step 5: shoulder of the light. From 0.001 up, the light is bent so that it
+	// never passes 1: lit = (1 - exp(-k * lit)) / (1 - exp(-k * litMax)), with k this value and
+	// litMax = shadeAmbient + shadeHemi + shadeKey. Below 0.001 (the default, 0): no curve.
+	shadeShoulder: f32,
+	reserved0: f32,
+	reserved1: f32,
+	reserved2: f32,
 }
 
 @group(0) @binding(0)

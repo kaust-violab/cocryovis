@@ -189,6 +189,13 @@ fn main(input: FragmentInput) -> FragmentOutput {
 		var lit = 1.0;
 		if (shadedLook) {
 			lit = ext.shadeAmbient + ext.shadeHemi * (0.5 + 0.5 * normal.y) + ext.shadeKey * max(dot(normal, shadeLightDir), 0.0);
+			// step 5: a shoulder on the light, so that the bright faces do not burn out: the curve
+			// rises fast at first and flattens towards 1, which it reaches at the largest light
+			// the three weights can give (litMax). With shadeShoulder below 0.001 nothing changes.
+			let litMax = ext.shadeAmbient + ext.shadeHemi + ext.shadeKey;
+			if (ext.shadeShoulder >= 0.001 && litMax > 0.0) {
+				lit = (1.0 - exp(- ext.shadeShoulder * lit)) / (1.0 - exp(- ext.shadeShoulder * litMax));
+			}
 		}
 
 		// ============= AMBIENT OCCLUSION AND SOFT SHADOWS =============

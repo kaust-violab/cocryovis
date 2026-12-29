@@ -26,7 +26,7 @@ export const LightingMode = {
   Cached: 1,
 } as const;
 
-// Must match struct ExtParam in gv_common.wgsl (112 bytes).
+// Must match struct ExtParam in gv_common.wgsl (128 bytes).
 const extParametersDescriptor = {
   lookMode: Uint32(),
   lightingMode: Uint32(),
@@ -63,6 +63,12 @@ const extParametersDescriptor = {
   shadeLightDirViewZ: Float32(),
   /** Shaded look: share of the normal that comes from the nearest atom (0 = none, 1 = all). */
   shadeAtomMix: Float32(),
+
+  /** Shaded look: shoulder of the light curve; from 0.001 up the light never passes 1 (0 = no curve). */
+  shadeShoulder: Float32(),
+  reserved0: Float32(),
+  reserved1: Float32(),
+  reserved2: Float32(),
 } as const;
 
 export type ExtParameters = DecodedBuffer<typeof extParametersDescriptor>;
@@ -112,6 +118,11 @@ export class ExtParametersBuffer extends WebGpuBufferBBO<
     shadeLightDirViewY: 0.63,
     shadeLightDirViewZ: 0.65,
     shadeAtomMix: 0.65,
+
+    shadeShoulder: 0,
+    reserved0: 0,
+    reserved1: 0,
+    reserved2: 0,
   } as const;
 
   constructor(device: GPUDevice, init?: Partial<ExtParameters>) {
